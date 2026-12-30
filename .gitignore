@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller / build output (release executables belong in GitHub Releases)
+build/
+dist/
+*.spec
+
+# App runtime data
+*.log
+session.json
+.gpa_calculator/
+catalog_url.txt
+
+# Course catalog server database
+*.sqlite3
+*.sqlite3-*
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
