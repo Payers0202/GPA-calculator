@@ -22,6 +22,7 @@ from catalog_server import (
     CatalogStore,
     CatalogValidationError,
     MAX_BODY_BYTES,
+    MAX_IMPORT_BYTES,
     validate_course,
 )
 from gpa_calculator import (
@@ -72,7 +73,9 @@ def request(
     req = urllib.request.Request(
         base + path, data=data, method=method, headers=dict(headers or {})
     )
-    if data is not None:
+    if data is not None and not any(
+        name.casefold() == "content-type" for name in (headers or {})
+    ):
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=5) as response:
@@ -243,6 +246,37 @@ class CatalogServerTests(unittest.TestCase):
         self.assertEqual(data["count"], 3)
         self.assertEqual(data["courses"][0]["ects"], 7.0)
 
+    def test_rejected_request_closes_connection_before_leftover_body(self) -> None:
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.server.port, timeout=5
+        )
+        try:
+            conn.request(
+                "PUT",
+                "/api/courses/ECC206",
+                body=json.dumps({"name": "Statics", "ects": 8}),
+                headers={
+                    "X-Admin-Key": "wrong",
+                    "Content-Type": "application/json",
+                },
+            )
+            response = conn.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 403)
+            self.assertEqual(response.getheader("Connection"), "close")
+            self.assertIn("Invalid admin key", body.decode("utf-8"))
+        finally:
+            conn.close()
+        # A fresh connection still works right after the rejected write.
+        status, _headers, _body = request(
+            self.server.base,
+            "PUT",
+            "/api/courses/ECC206",
+            {"name": "Statics", "ects": 8},
+            headers=AUTH,
+        )
+        self.assertEqual(status, 200)
+
     def test_put_adds_updates_and_delete_removes_with_revisions(self) -> None:
         status, _headers, body = request(
             self.server.base,
@@ -314,6 +348,193 @@ class CatalogServerTests(unittest.TestCase):
             [c["code"] for c in catalog["courses"]],
             ["ECC206", "MTH101", "PHY101"],
         )
+
+    def test_csv_import_merges_updates_and_reports_counts(self) -> None:
+        csv_bytes = (
+            b"code,name,ects\r\n"
+            b"MTH101,Calculus I,8\r\n"
+            b"PHY101,Physics,5\r\n"
+            b"NEW101,New Course,4\r\n"
+        )
+        upload_headers = {**AUTH, "Content-Type": "text/csv"}
+        status, _headers, body = request(
+            self.server.base,
+            "POST",
+            "/api/courses/import",
+            raw_body=csv_bytes,
+            headers=upload_headers,
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["mode"], "merge")
+        self.assertEqual(
+            {key: data[key] for key in (
+                "created", "updated", "unchanged", "removed", "total", "revision"
+            )},
+            {
+                "created": 1,
+                "updated": 1,
+                "unchanged": 1,
+                "removed": 0,
+                "total": 4,
+                "revision": 2,
+            },
+        )
+        self.assertTrue(data["changed"])
+        catalog = self.get_catalog()
+        self.assertEqual(catalog["revision"], 2)
+        by_code = {c["code"]: c for c in catalog["courses"]}
+        self.assertEqual(by_code["MTH101"], {"code": "MTH101", "name": "Calculus I", "ects": 8.0})
+        self.assertEqual(by_code["PHY101"]["name"], "Physics")
+        self.assertEqual(by_code["NEW101"]["ects"], 4.0)
+        self.assertEqual(by_code["ECC206"]["name"], "Statics")  # untouched in merge mode
+        status, headers, _body = request(
+            self.server.base,
+            "GET",
+            "/api/courses",
+            headers={"If-None-Match": '"catalog-1"'},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["ETag"], '"catalog-2"')
+
+        # Uploading the same data again is a no-op and does not bump revision.
+        status, _headers, body = request(
+            self.server.base,
+            "POST",
+            "/api/courses/import",
+            raw_body=csv_bytes,
+            headers=upload_headers,
+        )
+        self.assertEqual(status, 200)
+        again = json.loads(body)
+        self.assertEqual(again["created"], 0)
+        self.assertEqual(again["updated"], 0)
+        self.assertEqual(again["unchanged"], 3)
+        self.assertFalse(again["changed"])
+        self.assertEqual(again["revision"], 2)
+
+    def test_csv_import_replace_removes_missing_courses(self) -> None:
+        csv_text = (
+            "\ufeffCourse Code;Course Name;ECTS Value\r\n"
+            "mth101;Calculus II;6,5\r\n"
+            "PHY101;Physics;5\r\n"
+        )
+        status, _headers, body = request(
+            self.server.base,
+            "POST",
+            "/api/courses/import?mode=replace",
+            raw_body=csv_text.encode("utf-8"),
+            headers={**AUTH, "Content-Type": "text/csv; charset=utf-8"},
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["mode"], "replace")
+        self.assertEqual(
+            {key: data[key] for key in (
+                "created", "updated", "unchanged", "removed", "total", "revision"
+            )},
+            {
+                "created": 0,
+                "updated": 1,
+                "unchanged": 1,
+                "removed": 1,
+                "total": 2,
+                "revision": 2,
+            },
+        )
+        catalog = self.get_catalog()
+        self.assertEqual(
+            [(c["code"], c["name"], c["ects"]) for c in catalog["courses"]],
+            [("MTH101", "Calculus II", 6.5), ("PHY101", "Physics", 5.0)],
+        )
+        # Same replace again: only unchanged rows, revision stays put.
+        status, _headers, body = request(
+            self.server.base,
+            "POST",
+            "/api/courses/import?mode=replace",
+            raw_body=csv_text.encode("utf-8"),
+            headers={**AUTH, "Content-Type": "text/csv"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["revision"], 2)
+        self.assertEqual(json.loads(body)["removed"], 0)
+
+    def test_csv_import_requires_admin_and_rejects_bad_files_atomically(
+        self,
+    ) -> None:
+        csv_ok = b"code,name,ects\nNEW101,New Course,4\n"
+        status, _headers, body = request(
+            self.server.base, "POST", "/api/courses/import", raw_body=csv_ok
+        )
+        self.assertEqual(status, 401)
+        status, _headers, _body = request(
+            self.server.base,
+            "POST",
+            "/api/courses/import",
+            raw_body=csv_ok,
+            headers={"X-Admin-Key": "wrong"},
+        )
+        self.assertEqual(status, 403)
+        status, _headers, body = request(
+            self.server.base,
+            "POST",
+            "/api/courses/import?mode=destroy",
+            raw_body=csv_ok,
+            headers=AUTH,
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("merge", json.loads(body)["error"])
+
+        bad_files = (
+            (b"", "empty"),
+            (b"code,name\nNEW101,New Course\n", "must include code, name and ects"),
+            (b"code,name,ects\nNEW101,New Course,4\nBAD,,5\n", "Row 3"),
+            (
+                b"code,name,ects\nNEW101,New Course,4\nNEW101,Again,5\n",
+                "duplicate course code",
+            ),
+            (b"code,name,ects\nNEW101,New Course,nope\n", "Row 2"),
+        )
+        for raw, expected in bad_files:
+            with self.subTest(raw=raw):
+                status, _headers, body = request(
+                    self.server.base,
+                    "POST",
+                    "/api/courses/import",
+                    raw_body=raw,
+                    headers={**AUTH, "Content-Type": "text/csv"},
+                )
+                self.assertEqual(status, 400)
+                self.assertIn(expected, json.loads(body)["error"])
+        self.assertEqual(self.get_catalog()["revision"], 1)
+        self.assertEqual(self.get_catalog()["count"], 3)
+
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.server.port, timeout=5
+        )
+        try:
+            conn.putrequest("POST", "/api/courses/import")
+            conn.putheader("X-Admin-Key", ADMIN_KEY)
+            conn.putheader("Content-Type", "text/csv")
+            conn.putheader("Content-Length", str(MAX_IMPORT_BYTES + 1))
+            conn.endheaders()
+            response = conn.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 413)
+        finally:
+            conn.close()
+        self.assertIn("too large", json.loads(body)["error"])
+        self.assertEqual(self.get_catalog()["revision"], 1)
+
+    def test_admin_page_includes_csv_upload_controls(self) -> None:
+        status, _headers, body = request(self.server.base, "GET", "/admin")
+        self.assertEqual(status, 200)
+        html = body.decode("utf-8")
+        self.assertIn('id="csvFile"', html)
+        self.assertIn('id="importMode"', html)
+        self.assertIn('id="uploadBtn"', html)
+        self.assertIn("/api/courses/import", html)
+        self.assertIn("Replace whole catalog", html)
 
     def test_changes_survive_restart_and_deleting_all_stays_deleted(self) -> None:
         status, _headers, _body = request(

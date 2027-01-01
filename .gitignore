@@ -15,6 +15,12 @@ session.json
 .gpa_calculator/
 catalog_url.txt
 
+# Local design references and visual mockups
+design/
+
+# Local catalog server settings and admin key
+run_catalog_server_local.bat
+
 # Course catalog server database
 *.sqlite3
 *.sqlite3-*

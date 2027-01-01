@@ -24,6 +24,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import urllib.error
 import urllib.request
@@ -40,7 +41,7 @@ from typing import Any, Iterable, TypeVar
 # ---------------------------------------------------------------------------
 
 APP_NAME = "GPA Calculator"
-APP_VERSION = "3.11"
+APP_VERSION = "3.16"
 APP_AUTHOR = "Papers"
 APP_CREDIT = f"Developed by {APP_AUTHOR}"
 SESSION_VERSION = 2
@@ -756,6 +757,57 @@ def combine_semester_results(results: Iterable[GpaResult]) -> float | None:
     return total_points / total_credits
 
 
+@dataclass(frozen=True)
+class CgpaPoint:
+    """One plotted point: a semester's own GPA and the CGPA after it."""
+
+    semester: str
+    gpa: float | None
+    cgpa: float | None
+
+
+def cgpa_history(semesters: Iterable[Semester]) -> list[CgpaPoint]:
+    """Return the CGPA after every semester, in order.
+
+    Semesters without graded ECTS keep the previous CGPA (``None`` until the
+    first graded semester). Their own ``gpa`` stays ``None`` because there is
+    nothing to divide by yet.
+    """
+    history: list[CgpaPoint] = []
+    total_credits = 0.0
+    total_points = 0.0
+    for semester in semesters:
+        gpa: float | None = None
+        if semester.courses:
+            try:
+                result = calculate_gpa(semester.courses)
+            except ValueError:
+                result = None
+            if result is not None:
+                gpa = result.gpa
+                total_credits += result.total_credits
+                total_points += result.total_quality_points
+        cgpa = total_points / total_credits if total_credits > 0 else None
+        history.append(CgpaPoint(semester.name, gpa, cgpa))
+    return history
+
+
+def cgpa_credit_totals(semesters: Iterable[Semester]) -> tuple[float, float]:
+    """Return total graded ECTS and quality points across all semesters."""
+    total_credits = 0.0
+    total_points = 0.0
+    for semester in semesters:
+        if not semester.courses:
+            continue
+        try:
+            result = calculate_gpa(semester.courses)
+        except ValueError:
+            continue
+        total_credits += result.total_credits
+        total_points += result.total_quality_points
+    return total_credits, total_points
+
+
 # -- target GPA planner -------------------------------------------------------
 
 TARGET_EMPTY = "empty"
@@ -972,6 +1024,87 @@ def describe_target_plan_tile(plan: TargetPlan) -> str:
     if plan.status == TARGET_NOT_ENOUGH:
         return "Enter the ECTS you still have to grade to close the gap."
     return TARGET_HINT_EMPTY
+
+
+# A normal semester is usually 30 ECTS; the graph uses this to split the
+# remaining ECTS into future semesters and show what to score in each one.
+TYPICAL_ECTS_PER_SEMESTER = 30.0
+
+
+@dataclass(frozen=True)
+class ProjectedSemester:
+    """CGPA after one future semester at the required average."""
+
+    number: int
+    ects: float
+    cgpa: float
+    required_average: float
+
+
+def split_remaining_ects(
+    remaining: float, per_semester: float = TYPICAL_ECTS_PER_SEMESTER
+) -> list[float]:
+    """Split remaining ECTS into future semesters of at most ``per_semester``."""
+    if remaining <= 0 or per_semester <= 0:
+        return []
+    chunks: list[float] = []
+    left = float(remaining)
+    while left > 1e-9:
+        chunk = min(float(per_semester), left)
+        chunks.append(chunk)
+        left -= chunk
+        if left <= 1e-9:
+            left = 0.0
+    return chunks
+
+
+def project_target_semesters(
+    plan: TargetPlan, per_semester: float = TYPICAL_ECTS_PER_SEMESTER
+) -> list[ProjectedSemester]:
+    """Project the CGPA after each future semester at the required average.
+
+    Only reachable plans produce points: scoring the required average in every
+    future semester keeps the CGPA moving in a straight line to the target.
+    """
+    if (
+        plan.status != TARGET_REACHABLE
+        or plan.required is None
+        or plan.remaining <= 0
+    ):
+        return []
+    projected: list[ProjectedSemester] = []
+    credits = plan.current_credits
+    points = plan.current_points
+    average = plan.required
+    for number, chunk in enumerate(
+        split_remaining_ects(plan.remaining, per_semester), 1
+    ):
+        credits += chunk
+        points += average * chunk
+        cgpa = points / credits if credits > 0 else 0.0
+        projected.append(ProjectedSemester(number, chunk, cgpa, average))
+    return projected
+
+
+def describe_semester_plan(
+    plan: TargetPlan, per_semester: float = TYPICAL_ECTS_PER_SEMESTER
+) -> str:
+    """Say what average to score each semester to reach the target CGPA."""
+    if plan.status == TARGET_REACHABLE:
+        assert plan.required is not None
+        chunks = split_remaining_ects(plan.remaining, per_semester)
+        if len(chunks) <= 1:
+            return (
+                f"Score a {plan.required:.2f} average in your remaining "
+                f"{format_number(plan.remaining)} ECTS to reach "
+                f"{plan.target:.2f}."
+            )
+        return (
+            f"Score a {plan.required:.2f} average in each of your next "
+            f"{len(chunks)} semesters ({format_number(plan.remaining)} ECTS "
+            f"left) to reach {plan.target:.2f}."
+        )
+    return describe_target_plan(plan)
 
 
 # -- summary and CSV export / import -----------------------------------------
@@ -1495,27 +1628,63 @@ TARGET_QUICK_PICKS = ("2.00", "2.50", "3.00", "3.50", "4.00")
 # drawn live on a Tk canvas (no image files), and every tip has a stable key
 # so a recorded voice clip can be dropped in later as assets/voice/<key>.wav.
 ASSISTANT_NAME = "Mr. Papers"
+ASSISTANT_NAME_ZH = "论文先生"
 ASSISTANT_POSE_WAVE = "wave"
 ASSISTANT_POSE_TIP = "tip"
 ASSISTANT_POSE_THUMBS = "thumbs"
 ASSISTANT_POSE_THINK = "think"
 ASSISTANT_POSE_SMUG = "smug"  # raised eyebrow, smirk and a little flame: GPA roasts
 ASSISTANT_POSE_CROSS = "cross"  # arms crossed and frowning, for the secret spot
-ASSISTANT_CANVAS_HEIGHT = 136  # 96-DPI pixels; scaled with the window
-ASSISTANT_MASCOT_HEIGHT = 114
+# v3.13: Mr. Papers now lives in his own window to the right of the main
+# window. He is bigger and more prominent, with the speech bubble above him.
+# v3.14: a slim footer inside his window holds the Asian Mode switch at the
+# bottom-right, and he stays hidden by default until the user shows him.
+ASSISTANT_WINDOW_WIDTH = 320  # 96-DPI pixels; scaled with the main window
+ASSISTANT_CANVAS_HEIGHT = 490
+ASSISTANT_FOOTER_HEIGHT = 46
+ASSISTANT_MASCOT_HEIGHT = 300
+ASSISTANT_WINDOW_GAP = 14
+ASSISTANT_WINDOW_MARGIN = 8
 ASSISTANT_TIP_PREFIX = "Tip:"
+ASSISTANT_TIP_PREFIX_ZH = "提示："
 ASSISTANT_VOICE_SUBDIR = ("assets", "voice")
+ASSISTANT_VOICE_SUBDIR_ASIAN = ("assets", "voice_asian")
+ASSISTANT_ASIAN_MODE_SOUND = ("assets", "asian_mode.wav")
+ASSISTANT_STARTUP_SOUND = ("assets", "startup.wav")
+ASSISTANT_STARTUP_FALLBACK_MS = 900
+ASSISTANT_ASIAN_SOUND_FALLBACK_MS = 2000
+ASSISTANT_STARTUP_VOICE_GAP_MS = 60
 ASSISTANT_VOICE_DELAY_MS = 350
+ASSISTANT_CLOSE_FALLBACK_MS = 4000
+ASSISTANT_CLOSE_GRACE_MS = 250
 # A small hidden spot on the mascot (his hip / crotch area, in the same local
-# 210 x 240 units as the drawing). Poking it there is not appreciated: each
-# poke cycles through ASSISTANT_PRIVATE_KEYS, and after the last warning the
-# app closes itself once that clip has had time to finish.
+# 210 x 240 units as the drawing). Each poke cycles through
+# ASSISTANT_PRIVATE_KEYS and makes him yelp OUCH and dare you to try again.
+# After the final warning the app closes once its clip finishes; one more poke
+# while that countdown is running closes it at once.
 ASSISTANT_PRIVATE_SPOT = (82.0, 148.0, 118.0, 192.0)
 ASSISTANT_PRIVATE_KEYS = ("stop", "warning_1", "warning_2", "warning_3")
-ASSISTANT_GOODBYE_DELAY_MS = 4000  # fallback when there is no warning_3 clip
-ASSISTANT_GOODBYE_GRACE_MS = 500  # pause after the clip's last sound
-ASSISTANT_GOODBYE_MIN_MS = 2500
-ASSISTANT_GOODBYE_MAX_MS = 20000
+
+# Semester reward: when the active semester's GPA is above 3.5, a short
+# clapping-cat clip plays on top of Mr. Papers with the stick-man hidden and
+# every app sound silenced. It is meant as a "you finished filling it in"
+# reward, so it waits for a quiet pause after the last edit and plays at most
+# once per semester (until the GPA drops back to 3.5 or below). The clip is
+# the user's MP4 pre-rendered to transparent PNG frames plus a WAV of its
+# audio track (assets/cat_clap) so the runtime stays stdlib-only.
+CAT_REWARD_SUBDIR = ("assets", "cat_clap")
+CAT_REWARD_SOUND = ("assets", "cat_clap", "cat_reward.wav")
+CAT_REWARD_GPA_THRESHOLD = 3.5
+CAT_REWARD_MIN_COURSES = 5
+CAT_REWARD_FRAME_MS = 30
+CAT_REWARD_IDLE_MS = 2500
+CAT_REWARD_TAG = "assistant-cat"
+
+# CGPA graph window (96-DPI pixels; scaled with the main window).
+GRAPH_WINDOW_WIDTH = 700
+GRAPH_WINDOW_HEIGHT = 560
+GRAPH_MIN_WIDTH = 560
+GRAPH_MIN_HEIGHT = 420
 
 # GPA verdicts: whenever one of these reactions comes with a changed semester
 # GPA or CGPA, Mr. Papers roasts or compliments it instead of showing the
@@ -1535,6 +1704,44 @@ ASSISTANT_VERDICT_EVENTS = frozenset(
         "imported",
     }
 )
+# Course-entry reactions never turn into a GPA/CGPA verdict automatically:
+# Mr. Papers keeps his GPA comments for his deliberate click tour. These
+# events also avoid a verdict as their fallback when their own line was
+# already said earlier in this app session.
+ASSISTANT_INPUT_EVENTS = ASSISTANT_VERDICT_EVENTS | frozenset(
+    {
+        "first_subject",
+        "zero_ects",
+        "ects_error",
+        "add_error",
+        "catalog_pick",
+        "editing",
+        "edit_cancelled",
+        "undo_empty",
+        "cleared",
+        "removed_last",
+        "import_error",
+    }
+)
+# Automatic tips are paced: after one is shown, a few more interactions are
+# needed before the next one. Errors and milestone moments still react at once.
+ASSISTANT_TIP_INTERVAL = 4
+ASSISTANT_IMMEDIATE_TIP_EVENTS = frozenset(
+    {
+        "first_subject",
+        "zero_ects",
+        "ects_error",
+        "add_error",
+        "import_error",
+        "undo_empty",
+        "copy_empty",
+        "export_empty",
+        "new_semester",
+        "semester_deleted",
+        "welcome_done",
+        "welcome_back",
+    }
+)
 # (lowest value, key suffix, kind). Checked from the top down.
 ASSISTANT_VERDICT_BANDS: tuple[tuple[float, str, str], ...] = (
     (3.50, "elite", "compliment"),
@@ -1543,34 +1750,25 @@ ASSISTANT_VERDICT_BANDS: tuple[tuple[float, str, str], ...] = (
     (2.00, "warn", "roast"),
     (0.00, "danger", "roast"),
 )
-# Dynamic verdict templates: {metric} is "GPA" or "CGPA" and {value} is the
-# value with two decimals. Each band rotates through its lines, so asking
-# again gets a fresh roast or compliment.
+# Verdict lines: each band uses the single line that was recorded word for
+# word, so the speech bubble always matches the clip Mr. Papers plays. The
+# live GPA / CGPA number stays in the main window and on the tip metadata for
+# the Mandarin verdicts.
 ASSISTANT_VERDICT_TEMPLATES: dict[str, tuple[str, ...]] = {
     "elite": (
-        "{metric} {value}? Save some A's for the rest of us, professor's pet.",
-        "Look at that {metric}: {value}. Frame it before the curve gets jealous.",
-        "{metric} {value}! Are you secretly grading the professors? Respect.",
+        "I bet you cheated so much to get this! Legendary... or rigged.",
     ),
     "good": (
-        "{metric} {value} - solid work! The dean's list is within sniffing distance.",
-        "{metric} {value}! Not quite legendary, but definitely group-chat brag worthy.",
-        "{metric} {value}. You're making the curve look bad. Keep going!",
+        "Nice. Now do it again without choking.",
     ),
     "mid": (
-        "{metric} {value}? Ah, the classic 'I'll do better next semester' origin story.",
-        "{metric} {value}. Perfectly average: the participation trophy of GPAs.",
-        "{metric} {value}. Not bad, not great. Welcome to Club Mid, population: you.",
+        "Average? The participation trophy is in the mail.",
     ),
     "warn": (
-        "{metric} {value}? That's not a GPA, that's a cry for help from your transcript.",
-        "{metric} {value}. Your GPA is doing a handstand, and not the impressive kind.",
-        "{metric} {value}. Have you considered making 'studying' your whole personality?",
+        "I have to laugh on this. Have you considered studying?",
     ),
     "danger": (
-        "{metric} {value}? Bold. I'd roast harder, but your transcript already did.",
-        "{metric} {value}. This GPA is a fixer-upper with excellent demolition potential.",
-        "{metric} {value}? Good news: nowhere to go but up! Bad news: that's a long way up.",
+        "Dude I dont think you are even trying at this point",
     ),
 }
 
@@ -1582,6 +1780,11 @@ class AssistantTip:
     key: str
     pose: str
     text: str
+    # Live verdict details, kept separately so the English bubble can show the
+    # exact recorded line while Asian Mode still builds its own verdict text.
+    metric: str | None = None
+    value: float | None = None
+    verdict_step: int = 0
 
 
 ASSISTANT_TIPS: dict[str, AssistantTip] = {
@@ -1589,228 +1792,233 @@ ASSISTANT_TIPS: dict[str, AssistantTip] = {
     "greeting": AssistantTip(
         "greeting",
         ASSISTANT_POSE_WAVE,
-        f"Hi, I'm {ASSISTANT_NAME}, your GPA assistant. Add your first subject and I'll start judging... I mean helping.",
+        "Yooooo! I'm Mister Papers, your personal GPA assistant. Add your first subject, if you can handle it ,of course.",
+    ),
+    "welcome_back": AssistantTip(
+        "welcome_back",
+        ASSISTANT_POSE_WAVE,
+        "Yooooo! Welcome back! Mister Papers is here. Let's see how your GPA is doing today.",
     ),
     "ects": AssistantTip(
         "ects",
         ASSISTANT_POSE_TIP,
-        "Tip: Enter ECTS, not local credit hours. They look similar, but only one of them is grading you.",
+        "Use ECTS, not the local credit hours. One counts. Can you Guess which one?",
     ),
     "zero_ects": AssistantTip(
         "zero_ects",
         ASSISTANT_POSE_THINK,
-        "0 ECTS? Bold. That subject won't touch your GPA, so fix the ECTS if it deserves credit.",
+        "zero ECTS? Bold. That subject does nothing. Fix it or keep freeloading.",
     ),
     "catalog_pick": AssistantTip(
         "catalog_pick",
         ASSISTANT_POSE_TIP,
-        "Tip: ECTS comes from the course list. If it's wrong for your course, type the right value before it ruins your average.",
+        "Tip: the ECTS values come from a stored course list. If it's wrong, type the right one yourself.",
     ),
     "score_mode": AssistantTip(
         "score_mode",
         ASSISTANT_POSE_TIP,
-        "Score mode! Give me a number out of 100 and I'll do the grade math for you. I'm helpful like that.",
+        "Score mode! Give me a number out of one hundred. and I'll do the math.",
     ),
     "grade_mode": AssistantTip(
         "grade_mode",
         ASSISTANT_POSE_TIP,
-        "Grade mode! Pick a letter grade, or switch to score and let me convert a number out of 100.",
+        "Grade mode! Pick a letter. Or switch to score - Neither can hide your GPA.",
     ),
     "cgpa": AssistantTip(
         "cgpa",
         ASSISTANT_POSE_THUMBS,
-        "Your CGPA combines every saved semester. Think of it as your greatest hits album, with fewer encores.",
+        "Your CGPA counts every saved semester. Its literally All your mistakes, together!",
     ),
     "edit_hint": AssistantTip(
         "edit_hint",
         ASSISTANT_POSE_TIP,
-        "Tip: Double-click a subject to edit it, or press Ctrl+Z to undo. I'm judging you gently.",
+        "Tip: Double-click a subject to edit. Ctrl+Z undoes your bad decisions.",
     ),
     "target_tab": AssistantTip(
         "target_tab",
         ASSISTANT_POSE_TIP,
-        "Type a target GPA and remaining ECTS. I'll tell you what average you need, no crystal ball required.",
+        "Type a target GPA and remaining ECTS. and I'll tell you what you need.",
     ),
     "target_reachable": AssistantTip(
         "target_reachable",
         ASSISTANT_POSE_THUMBS,
-        "You're on track for your target GPA. Keep it up! I might even stop roasting you.",
+        "You're on track for your target. Keep going - don't blow it now.",
     ),
     "target_secured": AssistantTip(
         "target_secured",
         ASSISTANT_POSE_THUMBS,
-        "Target secured! Any grades in the remaining ECTS will do. Even nap-level grades.",
+        "Target secured! Any grades left will do. Well done!",
     ),
     "target_achieved": AssistantTip(
         "target_achieved",
         ASSISTANT_POSE_THUMBS,
-        "Target achieved! Your average already meets your goal. Overachiever alert - I respect it.",
+        "Yooooo! Target achieved! Your average already clears out. Time to show it off!!",
     ),
     "target_impossible": AssistantTip(
         "target_impossible",
         ASSISTANT_POSE_THINK,
-        "That target is out of reach. Lower the target GPA, add remaining ECTS, or discover a time machine.",
+        "That target is impossible. Lower it a little, or add more ECTS, or invent a time machine.",
     ),
     "target_not_enough": AssistantTip(
         "target_not_enough",
         ASSISTANT_POSE_THINK,
-        "You're a little short of that target. Enter your remaining ECTS so I can plan the heist.",
+        "You're short of that target. Enter your remaining ECTS so I can fix you.",
     ),
     "target_empty": AssistantTip(
         "target_empty",
         ASSISTANT_POSE_THINK,
-        "Add graded ECTS or remaining ECTS and I'll plan your target GPA. I have a spreadsheet and zero shame.",
+        "Add graded ECTS or remaining ECTS. I'll plan your target. You're welcome.",
     ),
     # Reaction tips: shown right after the user does something.
     "welcome_done": AssistantTip(
         "welcome_done",
         ASSISTANT_POSE_WAVE,
-        f"Ready when you are! I'm {ASSISTANT_NAME}. Add your first subject and let's see what kind of GPA we're dealing with.",
+        "Yooooo! I'm Mister Papers. Add your first subject and let's see how bad it gets.",
     ),
     "first_subject": AssistantTip(
         "first_subject",
         ASSISTANT_POSE_THUMBS,
-        "First subject added! Your GPA now updates after every change. The pressure starts... now.",
+        "First subject in! Your GPA updates live. No pressure... actually, lots of pressure.",
     ),
     "added_from_list": AssistantTip(
         "added_from_list",
         ASSISTANT_POSE_THUMBS,
-        "Added from the course list! Double-click the subject if its ECTS needs changing. I won't tell the registrar.",
+        "Added from the course list! Double-click it if the ECTS is wrong. I won't tell anyone.",
     ),
     "added": AssistantTip(
         "added",
         ASSISTANT_POSE_THUMBS,
-        "Added! Watch your GPA and CGPA update live. It's like reality TV, but with numbers.",
+        "Added! Watch your GPA and CGPA change in real time!!!",
     ),
     "code_added": AssistantTip(
         "code_added",
         ASSISTANT_POSE_THUMBS,
-        "Found it by code! If the ECTS is wrong, double-click the subject and change it.",
+        "Wrong ECTS? Double-click and fix it.",
     ),
     "updated": AssistantTip(
         "updated",
         ASSISTANT_POSE_THUMBS,
-        "Updated! Your GPA has been recalculated. Drumroll, please...",
+        "Updated! Drumroll please!",
     ),
     "ects_edited": AssistantTip(
         "ects_edited",
         ASSISTANT_POSE_THUMBS,
-        "ECTS updated! Your GPA now uses the new value. The plot thickens.",
+        "ECTS updated! GPA recalculated. Look at you, fixing things.",
     ),
     "ects_fixed": AssistantTip(
         "ects_fixed",
         ASSISTANT_POSE_THUMBS,
-        "Fixed! That subject now counts toward your GPA. Look at you, doing admin.",
+        "Fixed! That subject counts now. Finally useful.",
     ),
     "editing": AssistantTip(
         "editing",
         ASSISTANT_POSE_TIP,
-        "Edit the fields above, then press Save changes. Press Esc to cancel. No pressure.",
+        "Edit the fields, then Save changes. Esc cancels. Take your time... or don't.",
     ),
     "edit_cancelled": AssistantTip(
         "edit_cancelled",
         ASSISTANT_POSE_TIP,
-        "Edit cancelled. Nothing was changed. Your GPA lives to see another day.",
+        "Edit cancelled. Nothing changed. Your GPA lives another day.",
     ),
     "add_error": AssistantTip(
         "add_error",
         ASSISTANT_POSE_THINK,
-        "Let's fix that field, then press Add subject again. I'll wait. I'm very patient for a stick figure.",
+        "Let's fix that field, then hit Add subject. I'll wait. I'm a stick figure.",
     ),
     "ects_error": AssistantTip(
         "ects_error",
         ASSISTANT_POSE_THINK,
-        "That ECTS value doesn't look right. Type a number like 3, 4.5 or 6, then press Add subject.",
+        "That ECTS looks wrong. Type a number like three, four point five or six. Try again.",
     ),
     "removed": AssistantTip(
         "removed",
         ASSISTANT_POSE_TIP,
-        "Subject removed. Press Ctrl+Z to undo if that was a mistake. I wasn't counting anyway.",
+        "Subject removed. Ctrl+Z undoes it. No worries, I barely judge.",
     ),
     "removed_multiple": AssistantTip(
         "removed_multiple",
         ASSISTANT_POSE_TIP,
-        "Subjects removed. Press Ctrl+Z to undo if that was a mistake. They were getting crowded.",
+        "Subjects removed. Ctrl+Z restores them. Disaster or genius - your call.",
     ),
     "removed_last": AssistantTip(
         "removed_last",
         ASSISTANT_POSE_WAVE,
-        "That was the last subject. Add a new one whenever you're ready; I'll keep the roast warm.",
+        "Last subject gone. Add a new one when you're ready. I'll be here.",
     ),
     "cleared": AssistantTip(
         "cleared",
         ASSISTANT_POSE_TIP,
-        "All subjects cleared. Press Ctrl+Z to restore them. My roast senses are tingling.",
+        "All cleared. Ctrl+Z restores them. Fresh start, huh?",
     ),
     "clear_cancelled": AssistantTip(
         "clear_cancelled",
         ASSISTANT_POSE_THUMBS,
-        "Phew! Nothing was cleared. Crisis averted, GPA intact.",
+        "Phew! Nothing cleared. Nice save.",
     ),
     "undo": AssistantTip(
         "undo",
         ASSISTANT_POSE_THUMBS,
-        "Last change restored. Nice and safe. I'm pretending I wasn't worried.",
+        "Last change restored. I wasn't worried. Much.",
     ),
     "undo_empty": AssistantTip(
         "undo_empty",
         ASSISTANT_POSE_THINK,
-        "Nothing to undo yet. Remove or edit something first, then try me.",
+        "Nothing to undo. Break something first, then try again.",
     ),
     "new_semester": AssistantTip(
         "new_semester",
         ASSISTANT_POSE_WAVE,
-        "New semester started! Earlier semesters still count toward your CGPA. No pressure, fresh meat.",
+        "New semester! Earlier ones still count toward CGPA. Have fun.",
     ),
     "semester_renamed": AssistantTip(
         "semester_renamed",
         ASSISTANT_POSE_WAVE,
-        "Semester renamed! All its subjects are saved under the new name. Fancy.",
+        "Semester renamed! All its subjects got the memo. Fancy.",
     ),
     "semester_deleted": AssistantTip(
         "semester_deleted",
         ASSISTANT_POSE_TIP,
-        "Semester deleted. The remaining semesters still count toward your CGPA. Moving on!",
+        "Semester deleted. The rest still count toward CGPA. Moving on!",
     ),
     "semester_delete_cancelled": AssistantTip(
         "semester_delete_cancelled",
         ASSISTANT_POSE_THUMBS,
-        "Good call! Nothing was deleted. I'd hug you, but I'm mostly lines.",
+        "Good call! Nothing deleted. I'd high-five you, but I'm mostly lines.",
     ),
     "copied": AssistantTip(
         "copied",
         ASSISTANT_POSE_THUMBS,
-        "Summary copied! Paste it wherever you keep your notes. Look at you, organised.",
+        "Summary copied! Paste it with your notes. So organised.",
     ),
     "copy_empty": AssistantTip(
         "copy_empty",
         ASSISTANT_POSE_THINK,
-        "Add a subject first, then I'll copy your summary. I can't roast an empty list.",
+        "Add a subject first. I can't copy an empty list... technically I can, but no.",
     ),
     "exported": AssistantTip(
         "exported",
         ASSISTANT_POSE_THUMBS,
-        "CSV exported! Open it in Excel or Google Sheets and admire your survival data.",
+        "CSV exported! Open it in Excel and admire your survival data.",
     ),
     "export_empty": AssistantTip(
         "export_empty",
         ASSISTANT_POSE_THINK,
-        "Add a subject first, then I'll export your grades as a CSV. I believe in you. Mostly.",
+        "Add a subject first, then I'll export your CSV. Try to contain yourself.",
     ),
     "imported": AssistantTip(
         "imported",
         ASSISTANT_POSE_THUMBS,
-        "CSV imported! Check each subject's ECTS before you plan ahead. Trust, but verify.",
+        "CSV imported! Check every ECTS before planning. Trust, but verify.",
     ),
     "import_error": AssistantTip(
         "import_error",
         ASSISTANT_POSE_THINK,
-        "I couldn't read that CSV. It needs Subject, Grade, Score and ECTS columns. Nice try, though.",
+        "Couldn't read that CSV. Needs Subject, Grade, Score and ECTS columns.",
     ),
     "verdict_empty": AssistantTip(
         "verdict_empty",
         ASSISTANT_POSE_SMUG,
-        "No grades yet? I can't roast an empty GPA. Add a subject and give me something to work with.",
+        "No grades yet? Add a subject so I have something to roast.",
     ),
     # Verdict bands: the live text fills {metric} (GPA or CGPA) and {value}
     # in, and rotates through the three lines in ASSISTANT_VERDICT_TEMPLATES.
@@ -1841,33 +2049,111 @@ ASSISTANT_TIPS: dict[str, AssistantTip] = {
         ASSISTANT_POSE_SMUG,
         ASSISTANT_VERDICT_TEMPLATES["danger"][0],
     ),
-    # Secret-spot reactions: only shown when someone keeps poking the mascot's
-    # hidden spot. The last one is followed by closing the app.
+    # Hidden-spot reactions: poke him there and he yelps OUCH, then dares you
+    # to do it again. Every poke cycles through these; he never closes the app.
     "stop": AssistantTip(
         "stop",
         ASSISTANT_POSE_CROSS,
-        "Stop! That's not a button. Click me somewhere else, you absolute menace.",
+        "OUCH! Right in the crotch! Do it again. I dare you.",
     ),
     "warning_1": AssistantTip(
         "warning_1",
         ASSISTANT_POSE_CROSS,
-        "Warning one of three: I said stop! Keep poking me and you'll be sorry.",
+        "OUCH! Again?! You've got some nerve. Go on, try it again.",
     ),
     "warning_2": AssistantTip(
         "warning_2",
         ASSISTANT_POSE_CROSS,
-        "Warning two of three: Last chance! One more click and I'll close the app.",
+        "OUCH! You actually did it again. I double-dog dare you.",
     ),
     "warning_3": AssistantTip(
         "warning_3",
         ASSISTANT_POSE_CROSS,
-        "Warning three of three: That's it! Closing the app now. Goodbye. Remember my roast.",
+        "OUCH! Fine, you win. Do it again, I'm not even mad.",
     ),
 }
 
-# Clicking the assistant cycles through these general tips; "verdict" is
-# resolved live into a GPA / CGPA roast or compliment.
-ASSISTANT_TOUR = ("ects", "edit_hint", "cgpa", "greeting", "verdict")
+# Asian Mode: every Mr. Papers line in Mandarin Chinese (same keys/poses, so
+# the optional assets/voice/<key>.wav clips keep working). The strict verdict
+# below 4.00 uses its own key because Mr. Papers refuses to accept anything
+# lower while Asian Mode is on.
+ASSISTANT_TIPS_ZH: dict[str, str] = {
+    "greeting": "哟！我是论文先生，你的绩点助手。快加第一门课，让我看看你有多能打。",
+    "welcome_back": "哟！欢迎回来！论文先生还在这儿。看看你今天绩点怎么样。",
+    "ects": "提示：填 ECTS，不是本地课时。填错别怪我吐槽你。",
+    "zero_ects": "0 ECTS？勇。这门课废了，改不改随你。",
+    "catalog_pick": "提示：ECTS 看课程列表。不对就手动改，别摆烂。",
+    "score_mode": "分数模式！给我百分制分数，我来换算。别填错。",
+    "grade_mode": "等级模式！选个等级，或切分数模式让我换算。",
+    "cgpa": "累计绩点合并所有学期——你的黑历史，一个都跑不掉。",
+    "edit_hint": "提示：双击课程编辑，Ctrl+Z 撤销。少犯点错。",
+    "target_tab": "填目标绩点和剩余 ECTS，我告诉你还差多少。别做梦。",
+    "target_reachable": "离目标不远了。继续，别临门一脚翻车。",
+    "target_secured": "目标稳了！剩下随便考。便宜你了。",
+    "target_achieved": "目标达成！算你厉害，卷王。",
+    "target_impossible": "目标太离谱。降目标、补 ECTS，或者发明时光机。",
+    "target_not_enough": "还差一点。填剩余 ECTS，我帮你抢救。",
+    "target_empty": "填已出成绩或剩余 ECTS，我才好规划。别偷懒。",
+    "welcome_done": "哟！我是论文先生。加第一门课，让我看看你的水平。",
+    "first_subject": "第一门课来了！绩点实时更新。压力，现在开始。",
+    "added_from_list": "从课程列表加好了！ECTS 不对就双击改。我嘴很严。",
+    "added": "加好了！看着 GPA 和累计绩点跳吧，比真人秀好看。",
+    "code_added": "按代码找到了！ECTS 不对就双击改。别谢我。",
+    "updated": "更新了！绩点重算完毕。鼓掌吧。",
+    "ects_edited": "ECTS 改了！绩点也重算了。总算干了件正事。",
+    "ects_fixed": "修好了！这门课终于算数了。",
+    "editing": "改字段，然后保存。Esc 取消。慢慢来，别改乱了。",
+    "edit_cancelled": "取消编辑，啥也没变。你的绩点又活过一天。",
+    "add_error": "把那个字段改对，再点添加课程。我很有耐心，但不多。",
+    "ects_error": "ECTS 不对。填个像 3、4.5 或 6 的数字，再试一次。",
+    "removed": "删了一门课。Ctrl+Z 能撤销。我假装没看见。",
+    "removed_multiple": "删了好几门。Ctrl+Z 能恢复。天才还是灾难，你说了算。",
+    "removed_last": "最后一门也没了。想加再加，我就在这看你。",
+    "cleared": "全清空了。Ctrl+Z 能恢复。重新开始？行吧。",
+    "clear_cancelled": "呼，啥也没清掉。虚惊一场。",
+    "undo": "撤销成功。我刚才一点都没慌，真的。",
+    "undo_empty": "没东西可撤销。先搞点破坏再来。",
+    "new_semester": "新学期！旧学期照样算进累计绩点。好好表现。",
+    "semester_renamed": "学期改名了！里面的课全跟着改了。挺正式。",
+    "semester_deleted": "学期删了。剩下的照样算累计绩点。继续。",
+    "semester_delete_cancelled": "明智！啥也没删。想击掌，可惜我只是几根线。",
+    "copied": "汇总复制好了！粘贴到笔记里。真是井井有条。",
+    "copy_empty": "先加门课。空列表没啥好复制的，真的。",
+    "exported": "CSV 导出了！打开欣赏你的生存数据吧。",
+    "export_empty": "先加门课，再导出 CSV。别急。",
+    "imported": "CSV 导入了！规划前检查 ECTS。信可以，别全信。",
+    "import_error": "这 CSV 读不了。要有课程、等级、分数和 ECTS 列。",
+    "verdict_empty": "还没成绩？加门课，给我点吐槽素材。",
+    "verdict_elite": "{metric} {value}！满分？算你狠，卷王。",
+    "verdict_good": "{metric} {value}。还行，但离 4.0 还远。继续卷。",
+    "verdict_mid": "{metric} {value}？低于 4.0，不接受。回去重考！",
+    "verdict_warn": "{metric} {value}？低于 4.0，不接受。回去重考！",
+    "verdict_danger": "{metric} {value}？低于 4.0，不接受。回去重考！",
+    "verdict_strict": "{metric} {value}？低于 4.0，不接受。回去重考！",
+    "stop": "哎哟！戳到要害了！有本事再来一下。",
+    "warning_1": "哎哟！还敢来？我就站这，来啊。",
+    "warning_2": "哎哟！你还真敢。再来，我赌你不敢。",
+    "warning_3": "哎哟！行，你赢了。再来一下，我不生气。",
+}
+
+ASSISTANT_VERDICT_TEMPLATES_ZH: dict[str, tuple[str, ...]] = {
+    "perfect": (
+        "{metric} {value}！满分？算你狠，卷王。",
+        "看看这个 {metric} {value}，4.0！论文先生勉强点头。",
+        "{metric} {value}！无可挑剔。今天少吐槽你两句。",
+    ),
+    "strict": (
+        "{metric} {value}？低于 4.0，不接受。回去重考！",
+        "{metric} {value}？这分也敢拿来见我？刷到 4.0 再来。",
+        "{metric} {value}。不行，绝对不行。论文先生只认满分。",
+    ),
+}
+ASSISTANT_STRICT_KEY = "verdict_strict"
+
+# Clicking the assistant cycles through these tips; "verdict" is resolved
+# live into a GPA / CGPA roast or compliment. The greeting is not part of the
+# rotation: it belongs only at the start of a session.
+ASSISTANT_TOUR = ("ects", "edit_hint", "cgpa", "verdict")
 
 
 def assistant_verdict_band(value: float) -> str:
@@ -1891,17 +2177,15 @@ def assistant_verdict(
 ) -> tuple[str, str, str]:
     """Build a dynamic verdict: ``(tip_key, pose, text)`` for a GPA/CGPA value.
 
-    ``step`` rotates through the band's lines so each request gets a fresh
-    roast or compliment. Compliments use the thumbs-up pose (and key
+    Each band has one line, matching its recorded voice clip word for word, so
+    the speech bubble never shows a line Mr. Papers does not say. ``step`` is
+    kept for compatibility. Compliments use the thumbs-up pose (and key
     ``verdict_elite`` / ``verdict_good``); roasts use the smug pose with the
     little flame (``verdict_mid`` / ``verdict_warn`` / ``verdict_danger``).
     """
     band = assistant_verdict_band(value)
     templates = ASSISTANT_VERDICT_TEMPLATES[band]
-    label = "CGPA" if str(metric).strip().upper() == "CGPA" else "GPA"
-    text = templates[step % len(templates)].format(
-        metric=label, value=f"{value:.2f}"
-    )
+    text = templates[step % len(templates)]
     pose = (
         ASSISTANT_POSE_THUMBS
         if assistant_verdict_is_compliment(band)
@@ -1910,9 +2194,726 @@ def assistant_verdict(
     return f"verdict_{band}", pose, text
 
 
-def assistant_voice_path(key: str) -> str:
-    """Where the optional recorded clip for a tip lives (assets/voice/<key>.wav)."""
-    return resource_path(os.path.join(*ASSISTANT_VOICE_SUBDIR, f"{key}.wav"))
+def assistant_verdict_zh(
+    value: float, metric: str = "GPA", step: int = 0
+) -> tuple[str, str, str]:
+    """Asian Mode verdict: 4.00 earns praise, anything lower is refused.
+
+    Mr. Papers in Asian Mode refuses to accept anything below a 4.00 GPA, so
+    there are only two outcomes: ``verdict_elite`` (thumbs up) for a perfect
+    4.00, and ``verdict_strict`` (smug roast) for every value below it.
+    """
+    label = "累计绩点" if str(metric).strip().upper() == "CGPA" else "绩点"
+    value_text = f"{value:.2f}"
+    if value >= 4.0 - 1e-9:
+        key = "verdict_elite"
+        pose = ASSISTANT_POSE_THUMBS
+        templates = ASSISTANT_VERDICT_TEMPLATES_ZH["perfect"]
+    else:
+        key = ASSISTANT_STRICT_KEY
+        pose = ASSISTANT_POSE_SMUG
+        templates = ASSISTANT_VERDICT_TEMPLATES_ZH["strict"]
+    text = templates[step % len(templates)].format(
+        metric=label, value=value_text
+    )
+    return key, pose, text
+
+
+def assistant_voice_path(key: str, asian: bool = False) -> str:
+    """Where the recorded clip for a tip lives.
+
+    English Mode uses ``assets/voice/<key>.wav``; Asian Mode uses the
+    heavily accented set in ``assets/voice_asian/<key>.wav``.
+    """
+    subdir = ASSISTANT_VOICE_SUBDIR_ASIAN if asian else ASSISTANT_VOICE_SUBDIR
+    return resource_path(os.path.join(*subdir, f"{key}.wav"))
+
+
+def cat_reward_frame_paths() -> list[str]:
+    """Return the pre-rendered transparent PNG frames for the GPA reward clip."""
+    folder = resource_path(os.path.join(*CAT_REWARD_SUBDIR))
+    try:
+        names = sorted(
+            name
+            for name in os.listdir(folder)
+            if name.startswith("frame_") and name.endswith(".png")
+        )
+    except OSError:
+        return []
+    return [os.path.join(folder, name) for name in names]
+
+
+def cat_reward_sound_path() -> str:
+    """The WAV soundtrack extracted from the GPA reward clip's MP4."""
+    return resource_path(os.path.join(*CAT_REWARD_SOUND))
+
+
+def assistant_voice_duration_ms(key: str, asian: bool = False) -> int:
+    """Length of a tip clip in milliseconds, with a 4 second fallback."""
+    import wave
+
+    path = assistant_voice_path(key, asian=asian)
+    try:
+        with wave.open(path, "rb") as clip:
+            rate = clip.getframerate()
+            frames = clip.getnframes()
+            if rate > 0 and frames > 0:
+                return int(frames * 1000 / rate)
+    except (OSError, EOFError, wave.Error):
+        pass
+    return ASSISTANT_CLOSE_FALLBACK_MS
+
+
+def asian_mode_sound_path() -> str:
+    """The ringtone played when switching into Asian Mode."""
+    return resource_path(os.path.join(*ASSISTANT_ASIAN_MODE_SOUND))
+
+
+def asian_mode_sound_duration_ms() -> int:
+    """Length of the Asian Mode ringtone, with a fallback for a missing file."""
+    import wave
+
+    path = asian_mode_sound_path()
+    try:
+        with wave.open(path, "rb") as clip:
+            rate = clip.getframerate()
+            frames = clip.getnframes()
+            if rate > 0 and frames > 0:
+                return int(frames * 1000 / rate)
+    except (OSError, EOFError, wave.Error):
+        pass
+    return ASSISTANT_ASIAN_SOUND_FALLBACK_MS
+
+
+def startup_sound_path() -> str:
+    """The little UI chime played once when the app first opens."""
+    return resource_path(os.path.join(*ASSISTANT_STARTUP_SOUND))
+
+
+def startup_sound_duration_ms() -> int:
+    """Length of the launch chime, with a fallback for a missing file."""
+    import wave
+
+    path = startup_sound_path()
+    try:
+        with wave.open(path, "rb") as clip:
+            rate = clip.getframerate()
+            frames = clip.getnframes()
+            if rate > 0 and frames > 0:
+                return int(frames * 1000 / rate)
+    except (OSError, EOFError, wave.Error):
+        pass
+    return ASSISTANT_STARTUP_FALLBACK_MS
+
+
+# -- Asian Mode localisation -------------------------------------------------
+# Asian Mode (a joke mode) switches the entire interface to Mandarin Chinese
+# and makes Mr. Papers refuse to accept any GPA below 4.00. Every visible
+# English string is mapped here; dynamic sentences are matched by the
+# patterns below. English mode never touches this table.
+
+ASSISTANT_NAME_ZH = "论文先生"
+APP_NAME_ZH = "绩点计算器"
+APP_EYEBROW_ZH = "学生成绩规划器"
+APP_CREDIT_ZH = "由 Papers 开发"
+APP_VERSION_TITLE_SUFFIX = f"{APP_NAME_ZH} {APP_VERSION}"
+
+ZH_TRANSLATIONS: dict[str, str] = {
+    # Header / welcome band
+    "STUDENT GRADE PLANNER": APP_EYEBROW_ZH,
+    "GPA Calculator": APP_NAME_ZH,
+    "Theme": "主题",
+    "Light": "浅色",
+    "Dark": "深色",
+    "WEIGHTED  \u2022  4.00 SCALE": "加权  \u2022  4.00 制",
+    "Developed by Papers": APP_CREDIT_ZH,
+    "Hide Mr. Papers": "隐藏论文先生",
+    "Show Mr. Papers": "显示论文先生",
+    "Hide Mr. Papers for a calmer calculator": "隐藏论文先生，让计算器清静一下",
+    "Bring Mr. Papers back for tips and roasts": "让论文先生回来给提示和吐槽",
+    "Asian Mode": "亚洲模式",
+    "Asian Mode is on \u2014 click to switch back to English": "亚洲模式已开启——点击返回英文",
+    "Joke mode: Mr. Papers turns Chinese and accepts nothing below a 4.00 GPA": "搞笑模式：论文先生变身中文模式，只认 4.00 绩点",
+    # Semester toolbar
+    "SEMESTER": "学期",
+    "New semester": "新建学期",
+    "Rename": "重命名",
+    "Delete": "删除",
+    "Previous semester  (Alt+Left)": "上一个学期  (Alt+左)",
+    "Next semester  (Alt+Right)": "下一个学期  (Alt+右)",
+    "Switch between your saved semesters": "在你的已保存学期之间切换",
+    "Keep this semester and start a new one  (Ctrl+N)": "保留这个学期并新建一个  (Ctrl+N)",
+    "Give this semester a name": "给这个学期起个名字",
+    "Delete this semester and its subjects  (asks first)": "删除这个学期及其课程  (会先询问)",
+    # Add card
+    "Add a subject": "添加课程",
+    "By grade": "按等级",
+    "By score": "按分数",
+    "Type or pick a letter grade (AA to FF, or NA)": "输入或选择等级（AA 到 FF，或 NA）",
+    "Type a score out of 100 and it converts to a letter grade": "输入百分制分数，自动换算成等级",
+    "Course (pick or type)": "课程（选择或输入）",
+    "Predicted grade": "预测等级",
+    "Predicted score (0\u2013100)": "预测分数（0\u2013100）",
+    "ECTS value": "ECTS 学分",
+    "Pick a course to fill in its ECTS, or type any name yourself": "选择课程自动填入 ECTS 学分，也可以自己输入名称",
+    "Add subject": "添加课程",
+    "Save changes": "保存修改",
+    "Edit subject": "编辑课程",
+    "Cancel edit": "取消编辑",
+    "Important: Enter the ECTS value of each course, not its local credit hours.": "重要：请输入每门课的 ECTS 学分，而不是本地课时。",
+    "Type or pick a predicted grade to preview it.": "输入或选择预测等级即可预览。",
+    "Enter a predicted score to preview the grade.": "输入预测分数即可预览等级。",
+    "Enter a score from 0 to 100 to preview the grade.": "请输入 0 到 100 之间的分数来预览等级。",
+    "Type or choose a grade: AA, BA, BB, CB, CC, DC, DD, FF, or NA.": "输入或选择等级：AA、BA、BB、CB、CC、DC、DD、FF 或 NA。",
+    "Counts like FF": "按 FF 计算",
+    "Updated GPA": "更新后绩点",
+    "Projected GPA": "预计绩点",
+    # Courses card / table
+    "Courses this semester": "本学期课程",
+    "No subjects yet\nAdd your first subject above to see your GPA.": "还没有课程\n在上方添加第一门课程，查看你的绩点。",
+    "Subject": "课程",
+    "Grade": "等级",
+    "ECTS": "ECTS 学分",
+    "Coeff.": "系数",
+    "ECTS grade": "ECTS 等级",
+    "Quality pts": "质量分",
+    "Clear all": "全部清空",
+    "Remove selected": "删除所选",
+    "Edit selected": "编辑所选",
+    "Undo": "撤销",
+    "Click Mr. Papers for another tip": "点击论文先生看下一条提示",
+    # Result card
+    "PREDICTED SEMESTER GPA": "预测本学期绩点",
+    "4.00 scale": "4.00 制",
+    "TOTAL ECTS": "ECTS 总学分",
+    "QUALITY POINTS": "质量分",
+    "Copy summary": "复制汇总",
+    "Export CSV": "导出 CSV",
+    "Import CSV": "导入 CSV",
+    "Export all": "全部导出",
+    "Copy this semester's subjects and GPA as text": "把本学期课程和绩点复制为文本",
+    "Save this semester's subjects and grades as a CSV file": "把本学期课程和成绩保存为 CSV 文件",
+    "Load subjects and grades from a CSV file into this semester": "从 CSV 文件把课程和成绩导入本学期",
+    "Save every semester and its subjects as one CSV file": "把所有学期及其课程保存为一个 CSV 文件",
+    "CUMULATIVE GPA": "累计绩点",
+    "Start a new semester to see your CGPA.": "新建一个学期后即可查看累计绩点。",
+    "Add at least one subject with ECTS above 0 to combine.": "至少添加一门 ECTS 大于 0 的课程才能合并计算。",
+    # CGPA graph window
+    "CGPA graph": "累计绩点图表",
+    "Show your CGPA after every semester and the dotted line to your desired final CGPA": "查看每学期后的累计绩点，以及通往期望最终绩点的虚线预测",
+    "CGPA progress": "累计绩点走势",
+    "Your CGPA after every semester, plus a dotted projection toward your desired final CGPA.": "每个学期结束后的累计绩点，以及通往你期望最终绩点的虚线预测。",
+    "CGPA after every semester": "每学期后的累计绩点",
+    "Dotted line to your target": "通往目标绩点的虚线",
+    "Desired final CGPA": "期望最终绩点",
+    "ECTS left": "剩余 ECTS",
+    "Semester": "学期",
+    "Update projection": "更新预测线",
+    "Usually 30 ECTS per semester.": "通常每学期有 30 ECTS 学分。",
+    "Set a desired CGPA to see the dotted projection.": "设置期望绩点以查看虚线预测。",
+    "No graded semesters yet \u2014 add grades to see your CGPA.": "还没有已评分的学期——添加成绩后即可查看累计绩点。",
+    "Target": "目标",
+    "Projected": "预测",
+    "Dotted projection toward your target:": "通往目标绩点的虚线预测：",
+    # Grading scale / target planner card
+    "Grading scale": "评分标准",
+    "Target GPA": "目标绩点",
+    "4.00 = highest": "4.00 = 最高",
+    "Plan ahead": "提前规划",
+    "Score": "分数",
+    "Coefficient": "系数",
+    "ECTS Grade": "ECTS 等级",
+    "No score": "无分数",
+    "49 & below": "49 及以下",
+    "GPA = quality points \u00f7 ECTS. 0-ECTS subjects don't count.\n"
+    "Use the ECTS value of each course, never local credit hours.\n"
+    "A decimal score between two bands uses the lower band.\n"
+    "NA (not assessed) counts exactly like FF.": "绩点 = 质量分 \u00f7 ECTS。0 ECTS 的课程不计入。\n"
+    "请使用每门课的 ECTS 学分，不要用本地课时。\n"
+    "两个等级之间的分数按较低等级计算。\n"
+    "NA（未考核）与 FF 计算方式完全相同。",
+    "TARGET GPA (0.00\u20134.00)": "目标绩点（0.00\u20134.00）",
+    "ECTS LEFT TO GRADE": "待出成绩的 ECTS",
+    "The GPA you are aiming for, between 0.00 and 4.00": "你希望达到的绩点，范围 0.00 到 4.00",
+    "ECTS of courses you have not graded yet": "还没出成绩的课程的 ECTS 学分",
+    "TRY": "试试",
+    "Clear": "清除",
+    "THIS SEMESTER": "本学期",
+    "ALL SEMESTERS \u00b7 CGPA": "所有学期 \u00b7 累计绩点",
+    "Remaining ECTS = the courses you haven't graded yet.": "剩余 ECTS = 还没出成绩的课程。",
+    "Planned with ECTS values, never local credit hours.": "按 ECTS 学分规划，不使用本地课时。",
+    "Add graded ECTS or remaining ECTS to plan.": "添加已出成绩或剩余 ECTS 后开始规划。",
+    "Enter a target GPA from 0.00 to 4.00.": "请输入 0.00 到 4.00 之间的目标绩点。",
+    "Type a target GPA and the ECTS you still have to grade.": "输入目标绩点和还要出成绩的 ECTS 学分。",
+    "Fix the highlighted box above to see your plan.": "修正上方标红的输入框后查看规划。",
+    "average needed": "所需平均分",
+    "you've already secured it": "已经稳拿",
+    "No plan yet": "还没有规划",
+    "Any grades": "任何成绩都行",
+    "Not reachable": "无法达到",
+    "Reached": "已达成",
+    "ON TRACK": "进展顺利",
+    "SECURED": "稳了",
+    "OUT OF REACH": "遥不可及",
+    "TARGET MET": "目标达成",
+    "Target GPA": "目标绩点",
+    # Welcome screen
+    "WELCOME": "欢迎",
+    "Start your first semester\nwith confidence.": "自信开启你的\n第一个学期。",
+    "This calculator turns your predicted grades or scores into a semester GPA, and remembers every semester you add so your cumulative GPA is always up to date.": "这个计算器会把你的预测等级或分数换算成本学期绩点，并记住你添加的每个学期，让累计绩点始终保持最新。",
+    "Add your subjects": "添加你的课程",
+    "Pick a grade or type a score, enter the course's ECTS value, and see the quality points instantly.": "选择等级或输入分数，填入课程的 ECTS 学分，立刻看到质量分。",
+    "Watch your GPA update live": "实时查看绩点变化",
+    "Your semester GPA and cumulative GPA recalculate after every change.": "每次修改后，本学期绩点和累计绩点都会自动重新计算。",
+    "Start the next semester": "开启下一个学期",
+    "Click New semester when you are done. Earlier semesters stay saved and count toward your CGPA.": "完成后点击“新建学期”。之前的学期会保留并计入累计绩点。",
+    "Press Enter to begin  \u00b7  Everything is saved on this PC.": "按 Enter 开始  \u00b7  所有数据都保存在这台电脑上。",
+    "STARTER PREVIEW": "新手预览",
+    "Illustrative data": "示例数据",
+    "Your semester at a glance": "你的学期一览",
+    "CUMULATIVE GPA  \u00b7  3 SEMESTERS": "累计绩点  \u00b7  3 个学期",
+    "SUBJECT": "课程",
+    "GRADE": "等级",
+    "PTS": "质量分",
+    "Calculus": "微积分",
+    "Physics": "物理",
+    "Technical Writing": "科技写作",
+    "TOTAL": "总计",
+    "9 ECTS  \u00b7  32.00 pts": "9 ECTS  \u00b7  32.00 分",
+    "REMEMBERED SEMESTERS": "已记住的学期",
+    "1st Semester": "第1学期",
+    "2nd Semester": "第2学期",
+    "3rd Semester": "第3学期",
+    "3.83  \u00b7  30 ECTS": "3.83  \u00b7  30 ECTS 学分",
+    "3.95  \u00b7  30 ECTS": "3.95  \u00b7  30 ECTS 学分",
+    "3.56  \u00b7  in progress": "3.56  \u00b7  进行中",
+    "A preview of the main screen. Your own semesters start empty \u2014 you will add the first subject.": "主界面预览。你自己的学期一开始是空的——第一门课由你来添加。",
+    # Dialogs, validation and feedback
+    "Rename semester": "重命名学期",
+    "Semester name:": "学期名称：",
+    "Semester name cannot be empty.": "学期名称不能为空。",
+    "Delete semester": "删除学期",
+    "Clear all subjects": "清空所有课程",
+    "Import all semesters": "导入所有学期",
+    "CSV files": "CSV 文件",
+    "All files": "所有文件",
+    "Look at that": "看看这个",
+    "Target GPA is required.": "请输入目标绩点。",
+    "Target GPA must be a number.": "目标绩点必须是数字。",
+    "Target GPA must be between 0 and 4.": "目标绩点必须在 0 到 4 之间。",
+    "Remaining ECTS is required.": "请输入剩余 ECTS。",
+    "Remaining ECTS must be a number.": "剩余 ECTS 必须是数字。",
+    "Remaining ECTS cannot be negative.": "剩余 ECTS 不能为负数。",
+    "Remaining ECTS cannot exceed 1000.": "剩余 ECTS 不能超过 1000。",
+    "Predicted score is required.": "请输入预测分数。",
+    "Predicted score must be a number.": "预测分数必须是数字。",
+    "Predicted score must be between 0 and 100.": "预测分数必须在 0 到 100 之间。",
+    "Predicted grade is required.": "请输入预测等级。",
+    "ECTS value is required.": "请输入 ECTS 学分。",
+    "ECTS value must be a number.": "ECTS 学分必须是数字。",
+    "ECTS value cannot be negative.": "ECTS 学分不能为负数。",
+    "ECTS value cannot exceed 30 for one subject.": "一门课的 ECTS 学分不能超过 30。",
+    "Semester name must be 40 characters or fewer.": "学期名称不能超过 40 个字符。",
+    "Subject name must be 90 characters or fewer.": "课程名称不能超过 90 个字符。",
+    "The CSV file is empty.": "CSV 文件是空的。",
+    "A grade or score is required.": "需要等级或分数。",
+    "No subjects were found in the CSV file.": "CSV 文件中没有找到课程。",
+    "The file is not readable text.": "文件不是可读文本。",
+    "Add at least one subject before copying a summary.": "复制汇总前请至少添加一门课程。",
+    "Could not access the clipboard.": "无法访问剪贴板。",
+    "Summary copied to the clipboard.": "汇总已复制到剪贴板。",
+    "Add at least one subject before exporting.": "导出前请至少添加一门课程。",
+    "Could not access the clipboard": "无法访问剪贴板",
+    "You have no ECTS left to grade.": "你已经没有待出成绩的 ECTS 了。",
+    "Enter the ECTS you still have to grade to close the gap.": "输入还要出成绩的 ECTS 来缩小差距。",
+    "Add graded ECTS or remaining ECTS to plan.": "添加已出成绩或剩余 ECTS 后开始规划。",
+    "No subjects were found in the CSV file.": "CSV 文件中没有找到课程。",
+}
+
+# Dynamic English sentences -> Mandarin. Each pattern uses named groups and
+# the replacement is formatted with them. Order matters: more specific first.
+ZH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), replacement)
+    for pattern, replacement in (
+        (
+            r"^Predicted grade: (?P<grade>[A-Z]+) \((?P<coeff>[\d.]+)\)$",
+            "预测等级：{grade}（{coeff}）",
+        ),
+        (
+            r"^ECTS: (?P<ects>.+)$",
+            "ECTS：{ects}",
+        ),
+        (
+            r"^ECTS (?P<ects>.+)$",
+            "ECTS {ects}",
+        ),
+        (
+            r"^Grade (?P<grade>[A-Z]+) \((?P<coeff>[\d.]+)\)$",
+            "等级 {grade}（{coeff}）",
+        ),
+        (
+            r"^Added!  Grade (?P<grade>[A-Z]+) \((?P<coeff>[\d.]+)\)$",
+            "已添加！等级 {grade}（{coeff}）",
+        ),
+        (
+            r"^Updated (?P<name>.+?)!  Grade (?P<grade>[A-Z]+) \((?P<coeff>[\d.]+)\)$",
+            "已更新 {name}！等级 {grade}（{coeff}）",
+        ),
+        (
+            r"^Projected GPA: (?P<value>[\d.]+)$",
+            "预计绩点：{value}",
+        ),
+        (
+            r"^Updated GPA: (?P<value>[\d.]+)$",
+            "更新后绩点：{value}",
+        ),
+        (
+            r"^0 ECTS \u2192 no GPA change$",
+            "0 ECTS \u2192 绩点不变",
+        ),
+        (
+            r"^(?P<credits>.+?) ECTS \u2192 (?P<points>[\d.]+) quality pts$",
+            "{credits} ECTS \u2192 {points} 质量分",
+        ),
+        (
+            r"^Score: (?P<score>.+)$",
+            "分数：{score}",
+        ),
+        (
+            r"^(?P<grade>[A-Z]+) \((?P<score>[\d.]+)% score\)$",
+            "{grade}（{score}% 分数）",
+        ),
+        (
+            r"^(?P<n>\d+) subjects?$",
+            "{n} 门课程",
+        ),
+        (
+            r"^All (?P<count>\d+) semesters \u00b7 (?P<ects>.+?) ECTS$",
+            "全部 {count} 个学期 \u00b7 {ects} ECTS",
+        ),
+        (
+            r"^Started (?P<name>.+)\. Add your first subject below\.$",
+            "已开始{name}。在下面添加你的第一门课程。",
+        ),
+        (
+            r"^Renamed semester to (?P<name>.+)\.$",
+            "学期已重命名为 {name}。",
+        ),
+        (
+            r"^Another semester is already called \u201c(?P<name>.+)\u201d\.$",
+            "已经有另一个学期叫“{name}”了。",
+        ),
+        (
+            r"^Add a subject to (?P<name>.+) first \u2014 then you can start the next semester\.$",
+            "先给{name}添加一门课程，然后才能开启下一个学期。",
+        ),
+        (
+            r"^Deleted (?P<name>.+)\.$",
+            "已删除 {name}。",
+        ),
+        (
+            r"^Delete \u201c(?P<name>.*)\u201d(?P<detail>.*)\?\nThis cannot be undone\.$",
+            "确定删除“{name}”{detail}吗？\n此操作无法撤销。",
+        ),
+        (
+            r"^ and its (?P<count>\d+) subjects?$",
+            "及其 {count} 门课程",
+        ),
+        (
+            r"^Remove all (?P<count>\d+) subjects? from this semester\?$",
+            "确定从本学期删除全部 {count} 门课程吗？",
+        ),
+        (
+            r"^Cleared (?P<count>\d+) subjects?\. Press Undo to restore\.$",
+            "已清空 {count} 门课程。按撤销可以恢复。",
+        ),
+        (
+            r"^Editing \u201c(?P<name>.*)\u201d\. Press Esc to cancel\.$",
+            "正在编辑“{name}”。按 Esc 取消。",
+        ),
+        (
+            r"^Updated (?P<name>.+?)! 0 ECTS \u2014 this subject does not affect your GPA\.$",
+            "已更新 {name}！0 ECTS——这门课不会影响你的绩点。",
+        ),
+        (
+            r"^Updated (?P<name>.+?)!  Grade (?P<grade>[A-Z]+) \((?P<coeff>[\d.]+)\)  \u2022  ECTS (?P<ects>.+)$",
+            "已更新 {name}！等级 {grade}（{coeff}）  \u2022  ECTS {ects}",
+        ),
+        (
+            r"^Added! 0 ECTS \u2014 this subject does not affect your GPA\.$",
+            "已添加！0 ECTS——这门课不会影响你的绩点。",
+        ),
+        (
+            r"^Added!  Grade (?P<grade>[A-Z]+) \((?P<coeff>[\d.]+)\)  \u2022  ECTS (?P<ects>.+)$",
+            "已添加！等级 {grade}（{coeff}）  \u2022  ECTS {ects}",
+        ),
+        (
+            r"^Removed (?P<desc>.+)\. Press Undo to restore\.$",
+            "已删除{desc}。按撤销可以恢复。",
+        ),
+        (
+            r"^Undid (?P<desc>.+)\.$",
+            "已撤销：{desc}。",
+        ),
+        (
+            r"^removing (?P<count>\d+) subjects?$",
+            "{count} 门课程",
+        ),
+        (
+            r"^removing (?P<name>.+)$",
+            "课程 {name}",
+        ),
+        (
+            r"^clearing (?P<count>\d+) subjects?$",
+            "{count} 门课程",
+        ),
+        (
+            r"^editing (?P<name>.+)$",
+            "编辑 {name}",
+        ),
+        (
+            r"^importing (?P<count>\d+) subjects?$",
+            "导入 {count} 门课程",
+        ),
+        (
+            r"^importing (?P<count>\d+) semesters?$",
+            "导入 {count} 个学期",
+        ),
+        (
+            r"^  \u2022  0 ECTS \u2192 no GPA change$",
+            "  \u2022  0 ECTS \u2192 绩点不变",
+        ),
+        (
+            r"^  \u2022  (?P<credits>.+?) ECTS \u2192 (?P<points>[\d.]+) quality pts$",
+            "  \u2022  {credits} ECTS \u2192 {points} 质量分",
+        ),
+        (
+            r"^Export all semesters as CSV$",
+            "将所有学期导出为 CSV",
+        ),
+        (
+            r"^Export (?P<name>.+) as CSV$",
+            "将 {name} 导出为 CSV",
+        ),
+        (
+            r"^Could not export: (?P<reason>.+)$",
+            "导出失败：{reason}",
+        ),
+        (
+            r"^Exported (?P<count>\d+) subjects? to (?P<file>.+)\.$",
+            "已导出 {count} 门课程到 {file}。",
+        ),
+        (
+            r"^Exported (?P<sc>\d+) semesters? \((?P<tc>\d+) subjects?\) to (?P<file>.+)\.$",
+            "已导出 {sc} 个学期（{tc} 门课程）到 {file}。",
+        ),
+        (
+            r"^Could not import (?P<file>.+?): (?P<reason>.+)$",
+            "导入 {file} 失败：{reason}",
+        ),
+        (
+            r"^Imported (?P<count>\d+) subjects? from (?P<file>.+) \(replaced (?P<old>\d+)\)\.$",
+            "已从 {file} 导入 {count} 门课程（替换了 {old} 门）。",
+        ),
+        (
+            r"^Imported (?P<count>\d+) subjects? from (?P<file>.+)\.$",
+            "已从 {file} 导入 {count} 门课程。",
+        ),
+        (
+            r"^Imported (?P<nc>\d+) semesters? \((?P<ns>\d+) subjects?\) from (?P<file>.+) \(replaced (?P<old>\d+)\)\.$",
+            "已从 {file} 导入 {nc} 个学期（{ns} 门课程，替换了 {old} 个）。",
+        ),
+        (
+            r"^Imported (?P<nc>\d+) semesters? \((?P<ns>\d+) subjects?\) from (?P<file>.+)\.$",
+            "已从 {file} 导入 {nc} 个学期（{ns} 门课程）。",
+        ),
+        (
+            r"^Replace the (?P<old>\d+) subjects? in (?P<sem>.+) with the (?P<new>\d+) subjects? from (?P<file>.+)\?\n\nYou can undo this with Ctrl\+Z\.$",
+            "确定用 {file} 中的 {new} 门课程替换 {sem} 里现有的 {old} 门课程吗？\n\n可以用 Ctrl+Z 撤销。",
+        ),
+        (
+            r"^Replace all (?P<cc>\d+) semesters? \((?P<cs>\d+) subjects?\) with the (?P<nc>\d+) semesters? \((?P<ns>\d+) subjects?\) from (?P<file>.+)\?\n\nYou can undo this with Ctrl\+Z\.$",
+            "确定用 {file} 中的 {nc} 个学期（{ns} 门课程）替换现有的全部 {cc} 个学期（{cs} 门课程）吗？\n\n可以用 Ctrl+Z 撤销。",
+        ),
+        (
+            r"^Import cancelled \u2014 nothing was changed\.$",
+            "已取消导入——没有任何改动。",
+        ),
+        (
+            r"^Import CSV$",
+            "导入 CSV",
+        ),
+        (
+            r"^Start with my (?P<name>.+)$",
+            "从我的{name}开始",
+        ),
+        # Target planner sentences (describe_target_plan / hero / tile)
+        (
+            r"^Target (?P<t>[\d.]+) is already secured \u2014 any grades will do\.$",
+            "目标 {t} 已经稳了——之后什么成绩都行。",
+        ),
+        (
+            r"^Need a (?P<r>[\d.]+) average in your remaining (?P<e>.+?) ECTS to reach (?P<t>[\d.]+)\.$",
+            "剩余 {e} ECTS 需要平均 {r} 才能达到 {t}。",
+        ),
+        (
+            r"^Not reachable in (?P<e>.+?) ECTS \u2014 best possible is (?P<m>[\d.]+)\.$",
+            "{e} ECTS 内无法达到——最高只能到 {m}。",
+        ),
+        (
+            r"^Target reached \u2014 your average is (?P<a>[\d.]+)\.$",
+            "目标已达成——你的平均分是 {a}。",
+        ),
+        (
+            r"^You are at (?P<a>[\d.]+), (?P<g>[\d.]+) short of (?P<t>[\d.]+)\. Enter your remaining ECTS\.$",
+            "你目前是 {a}，距离 {t} 还差 {g}。请输入剩余 ECTS。",
+        ),
+        (
+            r"^best possible is (?P<v>[\d.]+)$",
+            "最高只能到 {v}",
+        ),
+        (
+            r"^your average is (?P<v>[\d.]+)$",
+            "当前平均分 {v}",
+        ),
+        (
+            r"^(?P<gap>[\d.]+) SHORT$",
+            "还差 {gap}",
+        ),
+        (
+            r"^(?P<gap>[\d.]+) short$",
+            "还差 {gap}",
+        ),
+        (
+            r"^in your remaining (?P<e>.+?) ECTS to reach your (?P<t>[\d.]+) target\.$",
+            "在剩余 {e} ECTS 中达到你的目标 {t}。",
+        ),
+        (
+            r"^even the lowest grades in your remaining (?P<e>.+?) ECTS keep you at (?P<t>[\d.]+) or above\.$",
+            "即使剩余 {e} ECTS 全拿最低分，也能保持在 {t} 以上。",
+        ),
+        (
+            r"^even straight A's in your remaining (?P<e>.+?) ECTS\.$",
+            "即使剩余 {e} ECTS 全拿 A 也不够。",
+        ),
+        # CSV validation messages
+        (
+            r"^The CSV header must include Subject, Grade \(or Score\) and ECTS\. Missing: (?P<missing>.+)\.$",
+            "CSV 表头必须包含课程、等级（或分数）和 ECTS。缺少：{missing}。",
+        ),
+        (
+            r"^Row (?P<row>\d+) needs a subject name\.$",
+            "第 {row} 行需要课程名称。",
+        ),
+        (
+            r"^Row (?P<row>\d+) needs a semester name\.$",
+            "第 {row} 行需要学期名称。",
+        ),
+        (
+            r"^Row (?P<row>\d+): (?P<msg>.+)$",
+            "第 {row} 行：{msg}",
+        ),
+        # CGPA graph per-semester advice
+        (
+            r"^Score a (?P<avg>[\d.]+) average in your remaining (?P<ects>.+?) ECTS to reach (?P<target>[\d.]+)\.$",
+            "在剩余 {ects} ECTS 中保持 {avg} 的平均分，即可达到 {target}。",
+        ),
+        (
+            r"^Score a (?P<avg>[\d.]+) average in each of your next (?P<count>\d+) semesters \((?P<ects>.+?) ECTS left\) to reach (?P<target>[\d.]+)\.$",
+            "接下来 {count} 个学期（剩余 {ects} ECTS）每学期保持 {avg} 的平均分，即可达到 {target}。",
+        ),
+        # Internal error messages, just in case
+        (
+            r"^Unknown theme: (?P<name>.+)$",
+            "未知主题：{name}",
+        ),
+    )
+)
+
+
+def _localize_semester_name(text: str) -> str:
+    """Translate a default semester name; keep custom names as typed."""
+    match = re.match(r"^(\d+)(?:st|nd|rd|th) Semester$", text)
+    if match:
+        return f"第{match.group(1)}学期"
+    return text
+
+
+def localize_zh(text: str) -> str:
+    """Translate an English UI string to Mandarin for Asian Mode."""
+    if not text:
+        return text
+    if text in ZH_TRANSLATIONS:
+        return ZH_TRANSLATIONS[text]
+    # Pattern groups that include a fixed suffix need a small pre-pass.
+    match = re.match(
+        r"^(\d+) semesters? \u00b7 (.+?) ECTS(?: \u00b7 CGPA ([\d.]+))?$", text
+    )
+    if match:
+        count, ects, cgpa = match.groups()
+        out = f"{count} 个学期 \u00b7 {ects} ECTS"
+        if cgpa:
+            out += f" \u00b7 累计绩点 {cgpa}"
+        return out
+    semester_name = _localize_semester_name(text)
+    if semester_name != text:
+        return semester_name
+    # Compound sentences (grade preview, feedback lines) use a bullet
+    # separator: translate each piece, then put them back together.
+    if "  \u2022  " in text:
+        pieces = text.split("  \u2022  ")
+        translated = [localize_zh(piece) for piece in pieces]
+        if translated != pieces:
+            return "  \u2022  ".join(translated)
+    for pattern, replacement in ZH_PATTERNS:
+        match = pattern.match(text)
+        if match:
+            values: dict[str, str] = {}
+            for key, value in match.groupdict().items():
+                if value is None:
+                    continue
+                if key in ("desc", "detail", "msg", "reason"):
+                    values[key] = localize_zh(value)
+                elif key in ("name", "sem"):
+                    # Course and semester names stay as the user typed them;
+                    # only default ordinal semester names are translated.
+                    values[key] = _localize_semester_name(value)
+                else:
+                    values[key] = value
+            try:
+                return replacement.format(**values)
+            except (KeyError, IndexError):
+                return replacement
+    return text
+
+
+def format_summary_zh(courses: Iterable[Course]) -> str:
+    """Mandarin version of the clipboard summary used in Asian Mode."""
+    course_list = list(courses)
+    lines = ["绩点计算器 - 学期汇总", ""]
+    for index, course in enumerate(course_list, 1):
+        grade = course.grade
+        if course.score is not None:
+            grade = f"{course.grade}（{format_number(course.score, 10)}% 分数）"
+        lines.append(
+            f"{index}. {course.name} \u2014 {grade} \u2014 "
+            f"{format_number(course.credits)} ECTS \u2014 "
+            f"{course.quality_points:.2f} 质量分"
+        )
+    try:
+        result = calculate_gpa(course_list)
+    except ValueError:
+        lines.extend(["", "还没有绩点：请添加至少一门 ECTS 大于 0 的课程。"])
+        return "\n".join(lines)
+    lines.extend(
+        [
+            "",
+            f"ECTS 总学分：{format_number(result.total_credits)}",
+            f"质量分：{result.total_quality_points:.2f}",
+            f"预测绩点：{result.gpa:.2f} / 4.00",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def rounded_rect_points(
@@ -2182,13 +3183,21 @@ class _Tooltip:
     def __init__(self, widget: tk.Misc, app: "GpaCalculatorApp", text: str) -> None:
         self.widget = widget
         self.app = app
-        self.text = text
+        self.english_text = text
+        self.text = app._localize(text)
         self._job: str | None = None
         self._window: tk.Toplevel | None = None
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
         widget.bind("<Destroy>", self._on_destroy, add="+")
+
+    def set_english_text(self, text: str) -> None:
+        self.english_text = text
+        self.text = self.app._localize(text)
+
+    def refresh_language(self) -> None:
+        self.text = self.app._localize(self.english_text)
 
     def _cancel(self) -> None:
         if self._job is not None:
@@ -2256,6 +3265,753 @@ class _Tooltip:
         self._destroy_window()
 
 
+class CgpaGraphWindow(tk.Toplevel):
+    """Separate window plotting CGPA after every semester.
+
+    The solid line joins the CGPA after each saved semester. A dotted line
+    projects from the latest CGPA toward the desired final CGPA entered in the
+    Target GPA planner (or in this window's own box).
+    """
+
+    def __init__(self, app: "GpaCalculatorApp") -> None:
+        super().__init__(app)
+        self.app = app
+        self._draw_job: str | None = None
+        self._last_draw: dict[str, Any] = {}
+        self.withdraw()
+        self.transient(app)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.desired_var = tk.StringVar(self)
+        self.remaining_var = tk.StringVar(self)
+        px = app.px
+
+        self._outer = tk.Frame(self, bd=0)
+        self._outer.pack(fill="both", expand=True, padx=px(18), pady=px(16))
+        self._title_label = tk.Label(
+            self._outer, font=(FONT, 15, "bold"), anchor="w", justify="left"
+        )
+        self._title_label.pack(fill="x")
+        self._subtitle_label = tk.Label(
+            self._outer,
+            font=(FONT, 9),
+            anchor="w",
+            justify="left",
+            wraplength=px(640),
+        )
+        self._subtitle_label.pack(fill="x", pady=(px(4), px(10)))
+
+        self._chart_card = tk.Frame(self._outer, bd=0, highlightthickness=1)
+        self._chart_card.pack(fill="both", expand=True, pady=0)
+        self.canvas = tk.Canvas(
+            self._chart_card,
+            width=px(640),
+            height=px(320),
+            highlightthickness=0,
+            bd=0,
+        )
+        self.canvas.pack(fill="both", expand=True, padx=px(8), pady=px(8))
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+
+        self._footer = tk.Frame(self._outer, bd=0)
+        self._footer.pack(fill="x", pady=(px(12), 0))
+        self._desired_label = tk.Label(
+            self._footer, font=(FONT, 9, "bold"), anchor="w"
+        )
+        self._desired_label.pack(side="left")
+        self.apply_button = ttk.Button(
+            self._footer,
+            text="Update projection",
+            style="Accent.TButton",
+            command=self._apply_desired,
+            cursor="hand2",
+        )
+        self.apply_button.pack(side="right")
+        self.desired_entry = ttk.Entry(
+            self._footer,
+            textvariable=self.desired_var,
+            width=8,
+            style="TEntry",
+        )
+        self.desired_entry.pack(side="left", padx=(px(8), px(8)))
+        self.desired_entry.bind("<Return>", self._on_desired_return)
+        self._remaining_label = tk.Label(
+            self._footer, font=(FONT, 9, "bold"), anchor="w"
+        )
+        self._remaining_label.pack(side="left", padx=(px(6), 0))
+        self.remaining_entry = ttk.Entry(
+            self._footer,
+            textvariable=self.remaining_var,
+            width=6,
+            style="TEntry",
+        )
+        self.remaining_entry.pack(side="left", padx=(px(8), 0))
+        self.remaining_entry.bind("<Return>", self._on_desired_return)
+        self._advice_label = tk.Label(
+            self._outer,
+            font=(FONT, 10, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=px(640),
+        )
+        self._advice_label.pack(fill="x", pady=(px(10), 0))
+        self._hint_label = tk.Label(
+            self._outer,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=px(640),
+        )
+        self._hint_label.pack(fill="x", pady=(px(4), 0))
+        self._note_label = tk.Label(
+            self._outer,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=px(640),
+        )
+        self._note_label.pack(fill="x", pady=(px(3), 0))
+
+        self._place_window()
+        self._apply_theme()
+        self.refresh()
+        self.deiconify()
+        try:
+            self.lift()
+            self.focus_set()
+        except tk.TclError:
+            pass
+
+    def _place_window(self) -> None:
+        px = self.app.px
+        width = px(GRAPH_WINDOW_WIDTH)
+        height = px(GRAPH_WINDOW_HEIGHT)
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        width = min(width, max(px(320), screen_w - px(40)))
+        height = min(height, max(px(300), screen_h - px(60)))
+        try:
+            app_w = self.app.winfo_width()
+            app_h = self.app.winfo_height()
+            if app_w > 1 and app_h > 1:
+                x = self.app.winfo_rootx() + (app_w - width) // 2
+                y = self.app.winfo_rooty() + (app_h - height) // 2
+            else:
+                x = (screen_w - width) // 2
+                y = (screen_h - height) // 2
+        except tk.TclError:
+            x = (screen_w - width) // 2
+            y = (screen_h - height) // 2
+        x = max(0, min(x, max(0, screen_w - width)))
+        y = max(0, min(y, max(0, screen_h - height)))
+        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.minsize(px(GRAPH_MIN_WIDTH), px(GRAPH_MIN_HEIGHT))
+
+    def _apply_theme(self) -> None:
+        theme = self.app.theme
+        self.configure(bg=theme.bg)
+        for widget in (self._outer, self._footer):
+            widget.configure(bg=theme.bg)
+        self._title_label.configure(bg=theme.bg, fg=theme.ink)
+        self._subtitle_label.configure(bg=theme.bg, fg=theme.muted)
+        self._chart_card.configure(
+            bg=theme.card,
+            highlightbackground=theme.border,
+            highlightcolor=theme.border,
+        )
+        self.canvas.configure(bg=theme.card)
+        self._desired_label.configure(bg=theme.bg, fg=theme.ink)
+        self._remaining_label.configure(bg=theme.bg, fg=theme.ink)
+        self._advice_label.configure(bg=theme.bg, fg=theme.ink)
+        self._hint_label.configure(bg=theme.bg, fg=theme.muted)
+        self._note_label.configure(bg=theme.bg, fg=theme.muted)
+
+    def refresh(self) -> None:
+        """Repaint text, theme, synced target box and chart."""
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        localize = self.app._localize
+        self.title(localize("CGPA graph"))
+        self._title_label.configure(text=localize("CGPA progress"))
+        self._subtitle_label.configure(
+            text=localize(
+                "Your CGPA after every semester, plus a dotted projection "
+                "toward your desired final CGPA."
+            )
+        )
+        self._desired_label.configure(text=localize("Desired final CGPA"))
+        self._remaining_label.configure(text=localize("ECTS left"))
+        self.apply_button.configure(text=localize("Update projection"))
+        self._note_label.configure(
+            text=localize("Usually 30 ECTS per semester.")
+        )
+        self._apply_theme()
+        raw = self.app.target_gpa_var.get().strip()
+        raw_remaining = self.app.target_remaining_ects_var.get().strip()
+        try:
+            focused_widget = self.focus_get()
+        except (KeyError, tk.TclError):
+            focused_widget = None
+        if (
+            focused_widget is not self.desired_entry
+            and self.desired_var.get().strip() != raw
+        ):
+            self.desired_var.set(raw)
+        if (
+            focused_widget is not self.remaining_entry
+            and self.remaining_var.get().strip() != raw_remaining
+        ):
+            self.remaining_var.set(raw_remaining)
+        self._update_hint()
+        self._update_advice()
+        self._draw()
+
+    def _update_hint(self) -> None:
+        app = self.app
+        raw = app.target_gpa_var.get().strip()
+        if not raw:
+            text = app._localize(
+                "Set a desired CGPA to see the dotted projection."
+            )
+            color = app.theme.muted
+        else:
+            try:
+                target = parse_target_gpa(raw)
+            except InputError as exc:
+                text = app._localize(str(exc))
+                color = app.theme.danger_text
+            else:
+                text = (
+                    f"{app._localize('Dotted projection toward your target:')} "
+                    f"{target:.2f}"
+                )
+                remaining_raw = app.target_remaining_ects_var.get().strip()
+                try:
+                    remaining = (
+                        parse_remaining_ects(remaining_raw)
+                        if remaining_raw
+                        else 0.0
+                    )
+                except InputError as exc:
+                    text = app._localize(str(exc))
+                    color = app.theme.danger_text
+                else:
+                    if remaining > 0:
+                        text += f" \u00b7 {format_number(remaining)} ECTS"
+                    color = app.theme.muted
+        try:
+            self._hint_label.configure(text=text, fg=color)
+        except tk.TclError:
+            pass
+
+    def _current_plan(self) -> TargetPlan | None:
+        """Return the CGPA target plan for the current planner values."""
+        app = self.app
+        raw_target = app.target_gpa_var.get().strip()
+        if not raw_target:
+            return None
+        try:
+            target = parse_target_gpa(raw_target)
+        except InputError:
+            return None
+        raw_remaining = app.target_remaining_ects_var.get().strip()
+        try:
+            remaining = (
+                parse_remaining_ects(raw_remaining) if raw_remaining else 0.0
+            )
+        except InputError:
+            return None
+        credits, points = cgpa_credit_totals(app.semesters)
+        return plan_target_gpa(target, credits, points, remaining)
+
+    def _update_advice(self) -> None:
+        """Show the average to score each semester to reach the target."""
+        app = self.app
+        plan = self._current_plan()
+        if plan is None:
+            text = ""
+            color = app.theme.muted
+        else:
+            text = app._localize(describe_semester_plan(plan))
+            if plan.status in (
+                TARGET_REACHABLE,
+                TARGET_SECURED,
+                TARGET_ACHIEVED,
+            ):
+                color = app.theme.accent_text
+            elif plan.status == TARGET_IMPOSSIBLE:
+                color = app.theme.danger_text
+            else:
+                color = app.theme.muted
+        try:
+            self._advice_label.configure(text=text, fg=color)
+        except tk.TclError:
+            pass
+
+    def _on_desired_return(self, _event: object | None = None) -> str:
+        self._apply_desired()
+        return "break"
+
+    def _apply_desired(self) -> None:
+        """Apply both graph boxes to the planner and redraw the projection."""
+        raw_target = self.desired_var.get().strip()
+        raw_remaining = self.remaining_var.get().strip()
+        target: float | None = None
+        remaining: float | None = None
+        try:
+            if raw_target:
+                target = parse_target_gpa(raw_target)
+            if raw_remaining:
+                remaining = parse_remaining_ects(raw_remaining)
+        except InputError as exc:
+            try:
+                self._hint_label.configure(
+                    text=self.app._localize(str(exc)),
+                    fg=self.app.theme.danger_text,
+                )
+            except tk.TclError:
+                pass
+            return
+        self.app.target_gpa_var.set(
+            "" if target is None else f"{target:.2f}"
+        )
+        self.app.target_remaining_ects_var.set(
+            "" if remaining is None else format_number(remaining)
+        )
+        self.app._refresh_cgpa_graph_window()
+
+    def _on_canvas_configure(self, _event: object | None = None) -> None:
+        if self._draw_job is not None:
+            try:
+                self.after_cancel(self._draw_job)
+            except tk.TclError:
+                pass
+        try:
+            self._draw_job = self.after_idle(self._run_draw_job)
+        except tk.TclError:
+            self._draw_job = None
+
+    def _run_draw_job(self) -> None:
+        self._draw_job = None
+        self._draw()
+
+    def _draw(self) -> None:
+        canvas = self.canvas
+        app = self.app
+        theme = app.theme
+        px = app.px
+        localize = app._localize
+        try:
+            canvas.delete("all")
+            width = canvas.winfo_width()
+            height = canvas.winfo_height()
+            if width <= 1:
+                width = int(float(canvas.cget("width")))
+            if height <= 1:
+                height = int(float(canvas.cget("height")))
+        except tk.TclError:
+            return
+        width = max(width, px(360))
+        height = max(height, px(240))
+
+        left = px(48)
+        right = px(24)
+        top = px(36)
+        bottom = px(72)
+        plot_left = left
+        plot_right = width - right
+        plot_top = top
+        plot_bottom = height - bottom
+        if plot_right <= plot_left or plot_bottom <= plot_top:
+            return
+
+        def y_for(value: float) -> float:
+            clamped = max(0.0, min(4.0, value))
+            return plot_bottom - (clamped / 4.0) * (plot_bottom - plot_top)
+
+        # Y grid and labels: 0.00 to 4.00.
+        for tick in (0.0, 1.0, 2.0, 3.0, 4.0):
+            y = y_for(tick)
+            canvas.create_line(
+                plot_left,
+                y,
+                plot_right,
+                y,
+                fill=theme.border,
+                width=1,
+                tags=("grid",),
+            )
+            canvas.create_text(
+                plot_left - px(8),
+                y,
+                text=f"{tick:.1f}",
+                anchor="e",
+                fill=theme.muted,
+                font=(FONT, 8),
+                tags=("axis_label",),
+            )
+
+        # Legend along the top of the chart.
+        legend_y = px(15)
+        accent = theme.accent_text
+        canvas.create_line(
+            plot_left,
+            legend_y,
+            plot_left + px(22),
+            legend_y,
+            fill=accent,
+            width=max(2, px(2)),
+            tags=("legend",),
+        )
+        canvas.create_text(
+            plot_left + px(28),
+            legend_y,
+            text=localize("CGPA after every semester"),
+            anchor="w",
+            fill=theme.muted,
+            font=(FONT, 8),
+            tags=("legend",),
+        )
+        second_x = plot_left + px(200)
+        if second_x + px(150) < plot_right:
+            canvas.create_line(
+                second_x,
+                legend_y,
+                second_x + px(22),
+                legend_y,
+                fill=accent,
+                width=max(2, px(2)),
+                dash=(2, 4),
+                tags=("legend",),
+            )
+            canvas.create_text(
+                second_x + px(28),
+                legend_y,
+                text=localize("Dotted line to your target"),
+                anchor="w",
+                fill=theme.muted,
+                font=(FONT, 8),
+                tags=("legend",),
+            )
+
+        history = cgpa_history(app.semesters)
+        points = [point for point in history if point.cgpa is not None]
+
+        raw_target = app.target_gpa_var.get().strip()
+        target: float | None = None
+        if raw_target:
+            try:
+                target = parse_target_gpa(raw_target)
+            except InputError:
+                target = None
+
+        remaining_raw = app.target_remaining_ects_var.get().strip()
+        remaining: float | None = None
+        if remaining_raw:
+            try:
+                remaining = parse_remaining_ects(remaining_raw)
+            except InputError:
+                remaining = None
+
+        y_target: float | None = None
+        if target is not None:
+            y_target = y_for(target)
+            canvas.create_line(
+                plot_left,
+                y_target,
+                plot_right,
+                y_target,
+                fill=theme.muted,
+                width=1,
+                dash=(2, 6),
+                tags=("target_line",),
+            )
+            if y_target > plot_top + px(22):
+                label_y = y_target - px(7)
+                anchor = "se"
+            else:
+                label_y = y_target + px(7)
+                anchor = "ne"
+            canvas.create_text(
+                plot_right - px(4),
+                label_y,
+                text=f"{localize('Target')} {target:.2f}",
+                anchor=anchor,
+                fill=accent,
+                font=(FONT, 8, "bold"),
+                tags=("target_label",),
+            )
+
+        plan = self._current_plan()
+        projected_semesters = (
+            project_target_semesters(plan) if plan is not None else []
+        )
+        self._last_draw = {
+            "points": points,
+            "target": target,
+            "remaining": remaining,
+            "plan": plan,
+            "projected": projected_semesters,
+        }
+
+        if not points:
+            canvas.create_text(
+                (plot_left + plot_right) / 2.0,
+                (plot_top + plot_bottom) / 2.0,
+                text=localize(
+                    "No graded semesters yet \u2014 add grades to see your CGPA."
+                ),
+                fill=theme.muted,
+                font=(FONT, 10),
+                justify="center",
+                width=max(px(120), plot_right - plot_left - px(20)),
+                tags=("empty_message",),
+            )
+            return
+
+        has_projection = target is not None and y_target is not None
+        if has_projection:
+            projected_slots = max(1, len(projected_semesters))
+        else:
+            projected_slots = 0
+        slots = len(points) + projected_slots
+        rotate_labels = slots > 4
+        usable_left = plot_left + px(18)
+        usable_right = plot_right - px(18)
+        if slots <= 1:
+            xs = [(plot_left + plot_right) / 2.0]
+        else:
+            xs = [
+                usable_left
+                + index * (usable_right - usable_left) / (slots - 1)
+                for index in range(slots)
+            ]
+
+        line_coords: list[float] = []
+        for index, point in enumerate(points):
+            assert point.cgpa is not None
+            x = xs[index]
+            y = y_for(point.cgpa)
+            line_coords.extend((x, y))
+
+        if len(points) > 1:
+            canvas.create_line(
+                *line_coords,
+                fill=accent,
+                width=max(2, px(2)),
+                capstyle=tk.ROUND,
+                joinstyle=tk.ROUND,
+                tags=("actual_line",),
+            )
+
+        radius = max(3, px(4))
+        for index, point in enumerate(points):
+            assert point.cgpa is not None
+            x = xs[index]
+            y = y_for(point.cgpa)
+            canvas.create_oval(
+                x - radius,
+                y - radius,
+                x + radius,
+                y + radius,
+                fill=accent,
+                outline=theme.card,
+                width=max(1, px(1)),
+                tags=("actual_point", f"semester_{index}"),
+            )
+            label_y = y - radius - px(4)
+            anchor = "s"
+            if label_y < plot_top + px(8):
+                label_y = y + radius + px(4)
+                anchor = "n"
+            canvas.create_text(
+                x,
+                label_y,
+                text=f"{point.cgpa:.2f}",
+                anchor=anchor,
+                fill=theme.ink,
+                font=(FONT, 8, "bold"),
+                tags=("actual_value", f"value_{index}"),
+            )
+            label = localize(point.semester)
+            if len(label) > 16:
+                label = label[:15] + "\u2026"
+            if rotate_labels:
+                canvas.create_text(
+                    x + px(3),
+                    plot_bottom + px(8),
+                    text=label,
+                    angle=30,
+                    anchor="ne",
+                    fill=theme.muted,
+                    font=(FONT, 8),
+                    tags=("semester_label",),
+                )
+            else:
+                canvas.create_text(
+                    x,
+                    plot_bottom + px(10),
+                    text=label,
+                    anchor="n",
+                    fill=theme.muted,
+                    font=(FONT, 8),
+                    tags=("semester_label",),
+                )
+
+        if has_projection:
+            assert target is not None and y_target is not None
+            last_index = len(points) - 1
+            assert points[last_index].cgpa is not None
+            prev_x = xs[last_index]
+            prev_y = y_for(points[last_index].cgpa)
+            diamond = max(4, px(5))
+            if projected_semesters:
+                for offset, projected in enumerate(projected_semesters):
+                    x1 = xs[len(points) + offset]
+                    y1 = y_for(projected.cgpa)
+                    canvas.create_line(
+                        prev_x,
+                        prev_y,
+                        x1,
+                        y1,
+                        fill=accent,
+                        width=max(2, px(2)),
+                        dash=(2, 5),
+                        tags=("projection_line",),
+                    )
+                    canvas.create_polygon(
+                        x1,
+                        y1 - diamond,
+                        x1 + diamond,
+                        y1,
+                        x1,
+                        y1 + diamond,
+                        x1 - diamond,
+                        y1,
+                        fill=theme.card,
+                        outline=accent,
+                        width=max(2, px(2)),
+                        tags=("projection_point", f"projected_{offset}"),
+                    )
+                    is_final = offset == len(projected_semesters) - 1
+                    if not is_final:
+                        value_y = y1 - diamond - px(4)
+                        value_anchor = "s"
+                        if value_y < plot_top + px(8):
+                            value_y = y1 + diamond + px(4)
+                            value_anchor = "n"
+                        canvas.create_text(
+                            x1,
+                            value_y,
+                            text=f"{projected.cgpa:.2f}",
+                            anchor=value_anchor,
+                            fill=accent,
+                            font=(FONT, 8, "bold"),
+                            tags=(
+                                "projection_value",
+                                f"projected_value_{offset}",
+                            ),
+                        )
+                    if rotate_labels:
+                        canvas.create_text(
+                            x1 + px(3),
+                            plot_bottom + px(8),
+                            text=(
+                                f"{localize('Semester')} +{projected.number}"
+                            ),
+                            angle=30,
+                            anchor="ne",
+                            fill=accent,
+                            font=(FONT, 8, "bold"),
+                            tags=("projection_label",),
+                        )
+                    else:
+                        canvas.create_text(
+                            x1,
+                            plot_bottom + px(10),
+                            text=(
+                                f"{localize('Semester')} +{projected.number}"
+                                f"\n{format_number(projected.ects)} ECTS"
+                            ),
+                            anchor="n",
+                            fill=accent,
+                            font=(FONT, 8, "bold"),
+                            tags=("projection_label",),
+                        )
+                    prev_x, prev_y = x1, y1
+            else:
+                x1 = xs[len(points)]
+                y1 = y_target
+                canvas.create_line(
+                    prev_x,
+                    prev_y,
+                    x1,
+                    y1,
+                    fill=accent,
+                    width=max(2, px(2)),
+                    dash=(2, 5),
+                    tags=("projection_line",),
+                )
+                canvas.create_polygon(
+                    x1,
+                    y1 - diamond,
+                    x1 + diamond,
+                    y1,
+                    x1,
+                    y1 + diamond,
+                    x1 - diamond,
+                    y1,
+                    fill=theme.card,
+                    outline=accent,
+                    width=max(2, px(2)),
+                    tags=("projection_point",),
+                )
+                proj_label = localize("Projected")
+                if remaining is not None and remaining > 0:
+                    proj_label += f"\n{format_number(remaining)} ECTS"
+                if rotate_labels:
+                    canvas.create_text(
+                        x1 + px(3),
+                        plot_bottom + px(8),
+                        text=localize("Projected"),
+                        angle=30,
+                        anchor="ne",
+                        fill=accent,
+                        font=(FONT, 8, "bold"),
+                        tags=("projection_label",),
+                    )
+                else:
+                    canvas.create_text(
+                        x1,
+                        plot_bottom + px(10),
+                        text=proj_label,
+                        anchor="n",
+                        fill=accent,
+                        font=(FONT, 8, "bold"),
+                        tags=("projection_label",),
+                    )
+
+    def _close(self) -> None:
+        app = self.app
+        if getattr(app, "_cgpa_graph_window", None) is self:
+            app._cgpa_graph_window = None
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        if self._draw_job is not None:
+            try:
+                self.after_cancel(self._draw_job)
+            except tk.TclError:
+                pass
+            self._draw_job = None
+        super().destroy()
+
+
 class GpaCalculatorApp(tk.Tk):
     """The main application window.
 
@@ -2281,6 +4037,14 @@ class GpaCalculatorApp(tk.Tk):
             catalog_cache_path(session_path) if session_path else None
         )
         self._closing = False
+        # Asian Mode is the Mandarin joke mode; it starts off and is restored
+        # from the session below. Tooltips and widgets are built in English
+        # first, then retranslated if the saved session had it switched on.
+        self._asian_mode = False
+        self._i18n_widgets: list[tk.Misc] = []
+        self._i18n_headings: list[tuple[ttk.Treeview, str, str]] = []
+        self._assistant_window: tk.Toplevel | None = None
+        self._cgpa_graph_window: CgpaGraphWindow | None = None
         super().__init__()
         # On high-DPI displays every pixel measurement is scaled by this
         # factor; fonts already scale themselves because they are in points.
@@ -2322,15 +4086,39 @@ class GpaCalculatorApp(tk.Tk):
         self._assistant_plan: TargetPlan | None = None
         self._assistant_override: str | None = None
         self._assistant_spoken_key: str | None = None
+        # Tips already said automatically during this app session. Automatic
+        # updates never repeat one; only a deliberate Mr. Papers click may
+        # show/say a tip again.
+        self._assistant_used_tip_keys: set[str] = set()
+        # Interactions remaining before another automatic tip is allowed.
+        # Zero means the next automatic update may show one.
+        self._assistant_tip_countdown = 0
         self._assistant_voice_pending: str | None = None
-        self._assistant_enabled = True
+        self._assistant_voice_job: str | None = None
+        self._asian_mode_greeting_job: str | None = None
+        self._assistant_close_job: str | None = None
+        # Semester reward clip (clapping cat over the mascot) state.
+        self._cat_reward_ready = False
+        self._cat_reward_playing = False
+        self._cat_reward_job: str | None = None
+        self._cat_reward_frames: list[str] = []
+        self._cat_reward_index = 0
+        self._cat_reward_photo: tk.PhotoImage | None = None
+        self._cat_reward_item: int | None = None
+        self._cat_reward_idle_job: str | None = None
+        self._cat_reward_done_semesters: list[Semester] = []
+        # The launch chime plays once, when the main window is first mapped.
+        self._startup_sound_played = False
+        # v3.14: Mr. Papers starts hidden until the user clicks Show.
+        self._assistant_enabled = False
         self._assistant_verdict_step = 0
         self._assistant_import_from_empty = False
-        # Secret-spot pokes so far, the pending self-close job, and where the
-        # mascot was last drawn (ox, oy, pixels per local unit) for hit tests.
+        # Secret-spot pokes so far, and where the mascot was last drawn
+        # (ox, oy, pixels per local unit) for hit tests.
         self._assistant_private_step = 0
-        self._assistant_close_job: str | None = None
         self._assistant_geometry: tuple[float, float, float] | None = None
+        self._assistant_tip_english: AssistantTip = ASSISTANT_TIPS["greeting"]
+        self._assistant_verdict_context: tuple[float, str, int] | None = None
         self._welcome_visible = False
         # Scripts and tests that do not pass a session path never see the
         # first-run welcome screen; the real app shows it until dismissed.
@@ -2394,26 +4182,207 @@ class GpaCalculatorApp(tk.Tk):
         self._set_window_icon()
         self._setup_window()
         self._build_ui()
+        self._build_assistant_window()
         self._build_welcome()
         self._bind_events()
+        self._register_i18n()
         self._apply_theme()
 
         self._restore_session(self._session_data)
         self._sync_semester_controls()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Configure>", self._on_main_window_configure, add="+")
 
         # Start with a clean state and the cursor in the first field.
         self._refresh()
         self._update_preview()
         self._update_action_buttons()
+        self._apply_assistant_visibility()
+        if (
+            self._session_path
+            and self._onboarded
+            and self._assistant_enabled
+        ):
+            # Returning user with Mr. Papers shown: he welcomes them back on
+            # every launch (voice queued until the launch chime finishes).
+            self._update_assistant("welcome_back")
         if self._session_path and not self._onboarded:
             self._show_welcome()
         else:
             self.name_entry.focus_set()
+        # Only user actions after startup may set off the GPA reward clip.
+        self._cat_reward_ready = True
 
     def px(self, value: float) -> int:
         """Scale a 96-DPI pixel measurement for the current display."""
         return int(round(value * self.scale_factor))
+
+    # -- Asian Mode localisation -------------------------------------------
+
+    def _localize(self, text: str) -> str:
+        """Return ``text`` in Mandarin when Asian Mode is on, else unchanged."""
+        if not getattr(self, "_asian_mode", False):
+            return text
+        return localize_zh(text)
+
+    def _set_text(self, widget: tk.Misc, english: str, **options: object) -> None:
+        """Remember the English source text and show its current translation."""
+        try:
+            setattr(widget, "_i18n_en", english)
+        except (AttributeError, tk.TclError):
+            pass
+        if widget not in self._i18n_widgets:
+            self._i18n_widgets.append(widget)
+        widget.configure(text=self._localize(english), **options)
+
+    def _register_i18n(self) -> None:
+        """Collect every static label/button text and table heading once."""
+        # These labels hold live numeric scores that are updated directly;
+        # translating them must never overwrite the current value.
+        dynamic_values = {
+            getattr(self, name, None)
+            for name in (
+                "gpa_value_label",
+                "cgpa_value_label",
+                "total_credits_label",
+                "total_points_label",
+                "welcome_preview_value_label",
+            )
+        }
+
+        def walk(widget: tk.Misc) -> None:
+            for child in widget.winfo_children():
+                if child in dynamic_values:
+                    walk(child)
+                    continue
+                cls = child.winfo_class()
+                if cls in (
+                    "Label",
+                    "TLabel",
+                    "Button",
+                    "TButton",
+                    "Radiobutton",
+                    "TRadiobutton",
+                    "Checkbutton",
+                    "TCheckbutton",
+                ):
+                    try:
+                        text = str(child.cget("text"))
+                    except tk.TclError:
+                        text = ""
+                    if text and not hasattr(child, "_i18n_en"):
+                        child._i18n_en = text  # type: ignore[attr-defined]
+                        if child not in self._i18n_widgets:
+                            self._i18n_widgets.append(child)
+                elif cls == "Treeview":
+                    try:
+                        columns = child.cget("columns")
+                    except tk.TclError:
+                        columns = ()
+                    if isinstance(columns, str):
+                        columns = columns.split()
+                    for column in columns:
+                        heading = str(child.heading(column, "text"))
+                        if heading:
+                            self._i18n_headings.append((child, str(column), heading))
+                walk(child)
+
+        walk(self)
+
+    def _retranslate_ui(self) -> None:
+        """Repaint every registered widget in the current language."""
+        for widget in list(self._i18n_widgets):
+            english = getattr(widget, "_i18n_en", None)
+            if english is None:
+                continue
+            try:
+                widget.configure(text=self._localize(english))
+            except tk.TclError:
+                pass
+        for tree, column, english in self._i18n_headings:
+            try:
+                tree.heading(column, text=self._localize(english))
+            except tk.TclError:
+                pass
+        for tip in self._tooltips:
+            tip.refresh_language()
+        self._refresh_scale_table_language()
+        self.title(
+            f"{APP_NAME_ZH if self._asian_mode else APP_NAME} {APP_VERSION}"
+        )
+        if self._assistant_window is not None:
+            try:
+                self._assistant_window.title(self._assistant_window_title())
+            except tk.TclError:
+                pass
+        if hasattr(self, "semester_combo"):
+            self._sync_semester_controls()
+        self._refresh_assistant_tip_language()
+        self._refresh_cgpa_graph_window()
+
+    def _refresh_scale_table_language(self) -> None:
+        tree = getattr(self, "scale_tree", None)
+        if tree is None:
+            return
+        for band in GRADE_OPTIONS:
+            score_text = (
+                "No score" if band is NA_GRADE_BAND else band.score_label
+            )
+            try:
+                tree.item(
+                    band.grade,
+                    values=(
+                        self._localize(score_text),
+                        band.grade,
+                        f"{band.coefficient:.1f}",
+                        band.ects_grade,
+                    ),
+                )
+            except tk.TclError:
+                pass
+
+    def _toggle_asian_mode(self) -> str:
+        """Flip the Mandarin joke mode on or off and remember the choice."""
+        self.set_asian_mode(not self._asian_mode)
+        return "break"
+
+    def set_asian_mode(self, enabled: bool, *, save: bool = True) -> None:
+        """Turn Asian Mode (Mandarin joke mode) on or off."""
+        enabled = bool(enabled)
+        was = self._asian_mode
+        self._asian_mode = enabled
+        self._update_asian_mode_button()
+        if was != enabled:
+            # Cancel any queued/playing Mr. Papers clip first so the switch
+            # ringtone never overlaps a tip clip.
+            self._cancel_pending_assistant_voice_job()
+            self._cancel_asian_mode_greeting_job()
+            self._assistant_voice_pending = None
+            self._stop_assistant_voice()
+            self._retranslate_ui()
+            if enabled and self._play_asian_mode_sound():
+                # Let the ringtone finish before Mr. Papers greets in Asian
+                # Mode, so the two clips never talk over each other.
+                if self._assistant_enabled:
+                    self._schedule_asian_mode_greeting(
+                        asian_mode_sound_duration_ms()
+                        + ASSISTANT_STARTUP_VOICE_GAP_MS
+                    )
+        if save:
+            self._save_session()
+
+    def _update_asian_mode_button(self) -> None:
+        button = getattr(self, "asian_mode_button", None)
+        if button is None:
+            return
+        self._set_text(button, "Asian Mode")
+        tooltip = getattr(self, "_asian_mode_tooltip", None)
+        if tooltip is not None:
+            tooltip.set_english_text(
+                "Asian Mode is on \u2014 click to switch back to English"
+                if self._asian_mode
+                else "Joke mode: Mr. Papers turns Chinese and accepts nothing below a 4.00 GPA"
+            )
 
     # -- window -------------------------------------------------------------
 
@@ -2498,6 +4467,7 @@ class GpaCalculatorApp(tk.Tk):
             "geometry": self._current_geometry(),
             "onboarded": self._onboarded,
             "assistant_enabled": self._assistant_enabled,
+            "asian_mode": self._asian_mode,
             "semesters": [
                 semester_to_session_dict(semester) for semester in self.semesters
             ],
@@ -2548,14 +4518,24 @@ class GpaCalculatorApp(tk.Tk):
                 data.get("semesters") or data.get("courses") or data.get("version") == 1
             )
         assistant_enabled = data.get("assistant_enabled")
+        # Mr. Papers is hidden by default: sessions that never chose to show
+        # him (including older ones without the key) start with him hidden.
         self._assistant_enabled = (
-            assistant_enabled if isinstance(assistant_enabled, bool) else True
+            assistant_enabled if isinstance(assistant_enabled, bool) else False
         )
+        asian_mode = data.get("asian_mode")
+        self._asian_mode = asian_mode if isinstance(asian_mode, bool) else False
+        self._update_asian_mode_button()
+        if self._asian_mode:
+            self._retranslate_ui()
         self._apply_assistant_visibility()
         self._sync_semester_controls()
 
     def _on_close(self) -> None:
         self._closing = True
+        self._cancel_assistant_close()
+        self._cancel_pending_assistant_voice_job()
+        self._cancel_asian_mode_greeting_job()
         if self._catalog_poll_job is not None:
             try:
                 self.after_cancel(self._catalog_poll_job)
@@ -2860,6 +4840,7 @@ class GpaCalculatorApp(tk.Tk):
         # Plan labels pick their colour from the result status, not a role.
         if hasattr(self, "target_semester_plan_label"):
             self._update_target_plan()
+        self._refresh_cgpa_graph_window()
 
     # -- animation ----------------------------------------------------------
 
@@ -3070,6 +5051,18 @@ class GpaCalculatorApp(tk.Tk):
         """Hide the window; any running animation settles immediately."""
         super().withdraw()
         self._finish_animations()
+        window = getattr(self, "_assistant_window", None)
+        if window is not None:
+            try:
+                window.withdraw()
+            except tk.TclError:
+                pass
+
+    def deiconify(self) -> None:
+        """Show the main window again, together with Mr. Papers if enabled."""
+        super().deiconify()
+        if getattr(self, "_assistant_enabled", False):
+            self._show_assistant_window()
 
     def destroy(self) -> None:
         """Stop pending animations, hover hints and voice clips before tearing down Tk."""
@@ -3080,13 +5073,6 @@ class GpaCalculatorApp(tk.Tk):
                 tip._hide()
             except tk.TclError:
                 pass
-        close_job = getattr(self, "_assistant_close_job", None)
-        if close_job is not None:
-            self._assistant_close_job = None
-            try:
-                self.after_cancel(close_job)
-            except tk.TclError:
-                pass
         focus_job = getattr(self, "_course_focus_job", None)
         if focus_job is not None:
             self._course_focus_job = None
@@ -3094,7 +5080,29 @@ class GpaCalculatorApp(tk.Tk):
                 self.after_cancel(focus_job)
             except tk.TclError:
                 pass
+        self._cancel_assistant_close()
+        self._cancel_asian_mode_greeting_job()
+        self._cancel_cat_reward_idle()
+        self._cancel_cat_reward_job()
+        self._cat_reward_playing = False
+        self._cat_reward_photo = None
+        self._cat_reward_item = None
+        self._cat_reward_frames = []
         self._stop_assistant_voice()
+        graph_window = getattr(self, "_cgpa_graph_window", None)
+        if graph_window is not None:
+            self._cgpa_graph_window = None
+            try:
+                graph_window.destroy()
+            except tk.TclError:
+                pass
+        window = getattr(self, "_assistant_window", None)
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+            self._assistant_window = None
         super().destroy()
 
     def _on_window_unmap(self, event: object | None = None) -> None:
@@ -3104,6 +5112,10 @@ class GpaCalculatorApp(tk.Tk):
         try:
             if self.state() != "normal" or not self.winfo_viewable():
                 self._finish_animations()
+            if self.state() in ("withdrawn", "iconic"):
+                window = getattr(self, "_assistant_window", None)
+                if window is not None:
+                    window.withdraw()
         except tk.TclError:
             pass
 
@@ -3295,6 +5307,37 @@ class GpaCalculatorApp(tk.Tk):
             ],
         )
 
+        # The welcome screen uses larger versions of the header theme switch
+        # and the accent button so its first-run text is easy to read.
+        style.configure(
+            "WelcomeSeg.Toolbutton",
+            background=theme.header_seg_bg,
+            foreground=theme.header_seg_fg,
+            font=(FONT, 10, "bold"),
+            borderwidth=0,
+            focusthickness=0,
+            padding=(px(12), px(6)),
+            anchor="center",
+            relief="flat",
+        )
+        style.map(
+            "WelcomeSeg.Toolbutton",
+            background=[
+                ("selected", theme.header_seg_active_bg),
+                ("pressed", theme.header_seg_pressed),
+                ("active", theme.header_seg_pressed),
+            ],
+            foreground=[
+                ("selected", theme.header_seg_active_fg),
+                ("active", theme.header_fg),
+            ],
+            relief=[
+                ("selected", "flat"),
+                ("pressed", "flat"),
+                ("active", "flat"),
+            ],
+        )
+
         style.configure(
             "Accent.TButton",
             background=theme.accent,
@@ -3306,6 +5349,28 @@ class GpaCalculatorApp(tk.Tk):
         )
         style.map(
             "Accent.TButton",
+            background=[
+                ("disabled", theme.accent_disabled),
+                ("pressed", theme.accent_pressed),
+                ("active", theme.accent_hover),
+            ],
+            foreground=[
+                ("disabled", theme.accent_disabled_fg),
+                ("active", "#FFFFFF"),
+            ],
+        )
+
+        style.configure(
+            "WelcomeStart.TButton",
+            background=theme.accent,
+            foreground="#FFFFFF",
+            font=(FONT, 13, "bold"),
+            borderwidth=0,
+            focusthickness=0,
+            padding=(px(18), px(10)),
+        )
+        style.map(
+            "WelcomeStart.TButton",
             background=[
                 ("disabled", theme.accent_disabled),
                 ("pressed", theme.accent_pressed),
@@ -3486,7 +5551,7 @@ class GpaCalculatorApp(tk.Tk):
 
         px = self.px
         body = self._frame(self, "window")
-        body.pack(fill="both", expand=True, padx=px(20), pady=(px(12), px(16)))
+        body.pack(fill="both", expand=True, padx=px(20), pady=(px(3), px(3)))
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=3, uniform="body")
         body.columnconfigure(1, weight=2, uniform="body")
@@ -3509,6 +5574,7 @@ class GpaCalculatorApp(tk.Tk):
     def _build_header(self) -> None:
         px = self.px
         header = self._frame(self, "header", height=px(HEADER_HEIGHT))
+        self.header_frame = header
         header.pack(fill="x")
         header.pack_propagate(False)
 
@@ -3571,6 +5637,23 @@ class GpaCalculatorApp(tk.Tk):
             cursor="hand2",
         )
         self.theme_dark_button.pack(side="left", padx=(px(3), 0))
+
+        # Hide/Show Mr. Papers sits next to the theme switch in the header;
+        # the choice is remembered in the session.
+        self.assistant_toggle_button = ttk.Button(
+            controls_row,
+            text="Hide Mr. Papers",
+            style="HeaderAction.TButton",
+            command=self._toggle_assistant,
+            cursor="hand2",
+        )
+        self.assistant_toggle_button.pack(side="left", padx=(0, px(12)))
+        self._assistant_toggle_tooltip = _Tooltip(
+            self.assistant_toggle_button,
+            self,
+            "Hide Mr. Papers for a calmer calculator",
+        )
+        self._tooltips.append(self._assistant_toggle_tooltip)
 
         self._label(
             controls_row,
@@ -3875,32 +5958,13 @@ class GpaCalculatorApp(tk.Tk):
         ).pack(side="left")
         self.count_label = self._label(top, "muted", "0 subjects", (FONT, 9))
         self.count_label.pack(side="right", pady=(px(4), 0))
-        # Mr. Papers is optional: this button hides him (and frees his strip)
-        # or brings him back. The choice is saved in the session.
-        self.assistant_toggle_button = ttk.Button(
-            top,
-            text="Hide Mr. Papers",
-            style="Secondary.TButton",
-            command=self._toggle_assistant,
-            cursor="hand2",
-        )
-        self.assistant_toggle_button.pack(side="right", padx=(0, px(10)))
-        self._assistant_toggle_tooltip = _Tooltip(
-            self.assistant_toggle_button,
-            self,
-            "Hide Mr. Papers for a calmer calculator",
-        )
-        self._tooltips.append(self._assistant_toggle_tooltip)
 
-        # The action buttons and the assistant are packed from the bottom up
-        # before the course table, so they always keep their height and stay
-        # visible even when the window is short; the table takes what is left
-        # and scrolls its rows.
+        # The action buttons are packed from the bottom up before the course
+        # table, so they always keep their height and stay visible even when
+        # the window is short; the table takes what is left and scrolls its
+        # rows. Mr. Papers now lives in his own window beside the app.
         actions = self._frame(inner, "card_plain")
         actions.pack(side="bottom", fill="x")
-
-        self.assistant_frame = self._frame(inner, "card_plain")
-        self.assistant_frame.pack(side="bottom", fill="x", pady=(0, px(8)))
 
         table_frame = self._frame(inner, "card_plain")
         self.course_table_frame = table_frame
@@ -3956,34 +6020,6 @@ class GpaCalculatorApp(tk.Tk):
             "No subjects yet\nAdd your first subject above to see your GPA.",
             (FONT, 10),
             justify="center",
-        )
-
-        # The stick-man assistant sits at the bottom of the card, between the
-        # course table and the action buttons: mascot on the left, tip bubble
-        # to its right. It is drawn live on one canvas, so it stays sharp at
-        # any size and follows the Light / Dark theme.
-        self.assistant_canvas = tk.Canvas(
-            self.assistant_frame,
-            height=px(ASSISTANT_CANVAS_HEIGHT),
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-        )
-        self.assistant_canvas.pack(fill="x", expand=True)
-        self._track(self.assistant_canvas, "card_plain")
-        self._assistant_bold_font = tkfont.Font(
-            family=FONT, size=10, weight="bold"
-        )
-        self._assistant_regular_font = tkfont.Font(family=FONT, size=10)
-        self._assistant_tip = ASSISTANT_TIPS["greeting"]
-        self.assistant_canvas.bind("<Configure>", self._on_assistant_configure)
-        self.assistant_canvas.bind("<Button-1>", self._on_assistant_clicked)
-        self._tooltips.append(
-            _Tooltip(
-                self.assistant_canvas,
-                self,
-                f"Click {ASSISTANT_NAME} for another tip",
-            )
         )
 
         table_frame.pack(fill="both", expand=True, pady=(px(10), px(10)))
@@ -4181,6 +6217,22 @@ class GpaCalculatorApp(tk.Tk):
             cumulative_top, "result_value", "\u2014", (FONT, 12, "bold")
         )
         self.cgpa_value_label.pack(side="right")
+        self.cgpa_graph_button = ttk.Button(
+            cumulative_top,
+            text="CGPA graph",
+            style="Result.TButton",
+            command=self._open_cgpa_graph,
+            cursor="hand2",
+        )
+        self.cgpa_graph_button.pack(side="right", padx=(0, px(8)))
+        self._tooltips.append(
+            _Tooltip(
+                self.cgpa_graph_button,
+                self,
+                "Show your CGPA after every semester and the dotted line "
+                "to your desired final CGPA",
+            )
+        )
 
         self.cgpa_note_label = self._label(
             inner,
@@ -4324,7 +6376,7 @@ class GpaCalculatorApp(tk.Tk):
         )
 
         fields = self._frame(self.target_content, "card_plain")
-        fields.pack(fill="x", pady=(px(2), 0))
+        fields.pack(fill="x", pady=(0, 0))
         fields.columnconfigure(0, weight=1, uniform="target")
         fields.columnconfigure(1, weight=1, uniform="target")
         self.target_gpa_label = self._label(
@@ -4375,7 +6427,7 @@ class GpaCalculatorApp(tk.Tk):
         # One-click target choices: a chip fills the target box, and the chip
         # matching a typed target lights up too.
         picks = self._frame(self.target_content, "card_plain")
-        picks.pack(fill="x", pady=(px(6), 0))
+        picks.pack(fill="x", pady=(px(4), 0))
         self._label(picks, "muted", "TRY", (FONT, 8, "bold")).pack(
             side="left", padx=(0, px(6))
         )
@@ -4407,9 +6459,9 @@ class GpaCalculatorApp(tk.Tk):
             tk.Frame(self.target_content, highlightthickness=1, bd=0),
             "plan_panel",
         )
-        self.target_semester_panel.pack(fill="x", pady=(px(8), 0))
+        self.target_semester_panel.pack(fill="x", pady=(px(5), 0))
         semester_top = self._frame(self.target_semester_panel, "plan_panel")
-        semester_top.pack(fill="x", padx=px(10), pady=(px(7), 0))
+        semester_top.pack(fill="x", padx=px(10), pady=(px(5), 0))
         self._label(
             semester_top,
             "plan_panel_caption",
@@ -4446,7 +6498,7 @@ class GpaCalculatorApp(tk.Tk):
             wraplength=px(300),
         )
         self.target_semester_plan_label.pack(
-            fill="x", padx=px(10), pady=(px(1), px(8))
+            fill="x", padx=px(10), pady=(px(1), px(5))
         )
 
         # CGPA plan: only shown once at least one other semester exists.
@@ -4455,7 +6507,7 @@ class GpaCalculatorApp(tk.Tk):
             "plan_panel",
         )
         cgpa_top = self._frame(self.target_cgpa_panel, "plan_panel")
-        cgpa_top.pack(fill="x", padx=px(10), pady=(px(6), 0))
+        cgpa_top.pack(fill="x", padx=px(10), pady=(px(4), 0))
         self.target_cgpa_caption_label = self._label(
             cgpa_top,
             "plan_panel_caption",
@@ -4477,7 +6529,7 @@ class GpaCalculatorApp(tk.Tk):
             wraplength=px(300),
         )
         self.target_cgpa_plan_label.pack(
-            fill="x", padx=px(10), pady=(px(1), px(7))
+            fill="x", padx=px(10), pady=(px(1), px(5))
         )
 
         self.target_plan_hint_label = self._label(
@@ -4489,7 +6541,7 @@ class GpaCalculatorApp(tk.Tk):
             justify="left",
             wraplength=px(320),
         )
-        self.target_plan_hint_label.pack(fill="x", pady=(px(7), 0))
+        self.target_plan_hint_label.pack(fill="x", pady=(px(5), 0))
 
         # Let the mouse wheel scroll the planner whenever the cursor is over
         # any of its widgets (the canvas alone never sees child events).
@@ -4549,40 +6601,40 @@ class GpaCalculatorApp(tk.Tk):
         self.welcome_frame = welcome
 
         # A compact burgundy brand band ties the welcome screen to the app.
-        band = self._frame(welcome, "header", height=px(76))
+        band = self._frame(welcome, "header", height=px(86))
         band.pack(fill="x")
         band.pack_propagate(False)
         band_inner = self._frame(band, "header")
-        band_inner.pack(fill="both", expand=True, padx=px(24))
+        band_inner.pack(fill="both", expand=True, padx=px(26))
 
         logo = self._track(
             tk.Canvas(
                 band_inner,
-                width=px(48),
-                height=px(48),
+                width=px(54),
+                height=px(54),
                 highlightthickness=0,
                 bd=0,
             ),
             "header",
         )
-        logo.pack(side="left", pady=px(14))
-        self._draw_logo(logo, px(48))
+        logo.pack(side="left", pady=px(16))
+        self._draw_logo(logo, px(54))
 
         brand = self._frame(band_inner, "header")
         brand.pack(side="left", padx=(px(12), 0))
         self._label(
-            brand, "on_header", APP_EYEBROW, (FONT, 8, "bold")
+            brand, "on_header", APP_EYEBROW, (FONT, 9, "bold")
         ).pack(anchor="w")
         self._label(
-            brand, "header_title", APP_NAME, (FONT, 16, "bold")
+            brand, "header_title", APP_NAME, (FONT, 20, "bold")
         ).pack(anchor="w")
 
         band_right = self._frame(band_inner, "header")
         band_right.pack(side="right")
         self._label(
-            band_right, "on_header", APP_CREDIT, (FONT, 8, "bold")
-        ).pack(side="left", padx=(0, px(18)))
-        self._label(band_right, "on_header", "Theme", (FONT, 9)).pack(
+            band_right, "on_header", APP_CREDIT, (FONT, 10, "bold")
+        ).pack(side="left", padx=(0, px(20)))
+        self._label(band_right, "on_header", "Theme", (FONT, 11)).pack(
             side="left", padx=(0, px(8))
         )
         self.welcome_theme_light_button = ttk.Radiobutton(
@@ -4590,7 +6642,7 @@ class GpaCalculatorApp(tk.Tk):
             text="Light",
             value=THEME_LIGHT,
             variable=self.theme_var,
-            style="HeaderSeg.Toolbutton",
+            style="WelcomeSeg.Toolbutton",
             command=self._on_theme_changed,
             cursor="hand2",
         )
@@ -4600,14 +6652,14 @@ class GpaCalculatorApp(tk.Tk):
             text="Dark",
             value=THEME_DARK,
             variable=self.theme_var,
-            style="HeaderSeg.Toolbutton",
+            style="WelcomeSeg.Toolbutton",
             command=self._on_theme_changed,
             cursor="hand2",
         )
         self.welcome_theme_dark_button.pack(side="left", padx=(px(3), 0))
 
         content = self._frame(welcome, "window")
-        content.pack(fill="both", expand=True, padx=px(40), pady=px(20))
+        content.pack(fill="both", expand=True, padx=px(46), pady=px(18))
         content.rowconfigure(0, weight=1)
         content.rowconfigure(1, weight=0)
         content.rowconfigure(2, weight=1)
@@ -4615,31 +6667,31 @@ class GpaCalculatorApp(tk.Tk):
         content.columnconfigure(1, weight=4, uniform="welcome")
 
         left = self._frame(content, "window")
-        left.grid(row=1, column=0, sticky="nsew", padx=(0, px(30)))
+        left.grid(row=1, column=0, sticky="nsew", padx=(0, px(34)))
 
         self._label(
-            left, "window_accent", "WELCOME", (FONT, 9, "bold")
+            left, "window_accent", "WELCOME", (FONT, 11, "bold")
         ).pack(anchor="w")
         self._label(
             left,
             "window_title",
             "Start your first semester\nwith confidence.",
-            (FONT, 24, "bold"),
+            (FONT, 30, "bold"),
             justify="left",
-        ).pack(anchor="w", pady=(px(4), px(10)))
+        ).pack(anchor="w", pady=(px(4), px(12)))
         self._label(
             left,
             "window_muted",
             "This calculator turns your predicted grades or scores into a "
             "semester GPA, and remembers every semester you add so your "
             "cumulative GPA is always up to date.",
-            (FONT, 10),
+            (FONT, 13),
             justify="left",
-            wraplength=px(470),
+            wraplength=px(500),
         ).pack(anchor="w")
 
         steps = self._frame(left, "window")
-        steps.pack(anchor="w", fill="x", pady=(px(16), 0))
+        steps.pack(anchor="w", fill="x", pady=(px(20), 0))
         step_rows = (
             (
                 "1",
@@ -4662,55 +6714,55 @@ class GpaCalculatorApp(tk.Tk):
         )
         for number, heading, body in step_rows:
             row = self._frame(steps, "window")
-            row.pack(fill="x", anchor="w", pady=(0, px(10)))
+            row.pack(fill="x", anchor="w", pady=(0, px(14)))
             self._label(
-                row, "window_accent", number, (FONT, 12, "bold"), width=2, anchor="w"
+                row, "window_accent", number, (FONT, 16, "bold"), width=2, anchor="w"
             ).pack(side="left", anchor="n")
             text_col = self._frame(row, "window")
             text_col.pack(side="left", fill="x", expand=True)
             self._label(
-                text_col, "window_title", heading, (FONT, 10, "bold")
+                text_col, "window_title", heading, (FONT, 14, "bold")
             ).pack(anchor="w")
             self._label(
                 text_col,
                 "window_muted",
                 body,
-                (FONT, 9),
+                (FONT, 12),
                 justify="left",
-                wraplength=px(430),
-            ).pack(anchor="w", pady=(px(1), 0))
+                wraplength=px(500),
+            ).pack(anchor="w", pady=(px(2), 0))
 
         self.welcome_notice_label = self._label(
             left,
             "window_danger",
             ECTS_NOTICE_TEXT,
-            (FONT, 9, "bold"),
+            (FONT, 11, "bold"),
             anchor="w",
             justify="left",
-            wraplength=px(470),
+            wraplength=px(510),
         )
         self.welcome_notice_label.pack(anchor="w", pady=(px(2), 0))
 
         self.welcome_start_button = ttk.Button(
             left,
             text=f"Start with my {self.semesters[0].name}",
-            style="Accent.TButton",
+            style="WelcomeStart.TButton",
             command=self._finish_welcome,
             cursor="hand2",
         )
-        self.welcome_start_button.pack(anchor="w", pady=(px(10), px(6)))
+        self.welcome_start_button.pack(anchor="w", pady=(px(12), px(8)))
         self._label(
             left,
             "window_muted",
             "Press Enter to begin  \u00b7  Everything is saved on this PC.",
-            (FONT, 8),
+            (FONT, 10),
         ).pack(anchor="w")
 
         # A non-interactive preview of the main interface ("starter" card).
         card = self._make_card(content)
         card.grid(row=1, column=1, sticky="new")
         inner = self._frame(card, "card_plain")
-        inner.pack(fill="both", expand=True, padx=px(20), pady=px(18))
+        inner.pack(fill="both", expand=True, padx=px(22), pady=px(20))
 
         preview_top = self._frame(inner, "card_plain")
         preview_top.pack(fill="x")
@@ -4718,48 +6770,48 @@ class GpaCalculatorApp(tk.Tk):
             preview_top,
             "badge",
             "STARTER PREVIEW",
-            (FONT, 8, "bold"),
-            padx=px(9),
-            pady=px(4),
+            (FONT, 10, "bold"),
+            padx=px(10),
+            pady=px(5),
         ).pack(side="left")
-        self._label(preview_top, "muted", "Illustrative data", (FONT, 8)).pack(
+        self._label(preview_top, "muted", "Illustrative data", (FONT, 10)).pack(
             side="right"
         )
 
         self._label(
-            inner, "title", "Your semester at a glance", (FONT, 13, "bold")
-        ).pack(anchor="w", pady=(px(10), 0))
+            inner, "title", "Your semester at a glance", (FONT, 17, "bold")
+        ).pack(anchor="w", pady=(px(12), 0))
         gpa_row = self._frame(inner, "card_plain")
         gpa_row.pack(fill="x", pady=(px(2), 0))
         self.welcome_preview_value_label = self._label(
-            gpa_row, "title", f"{WELCOME_PREVIEW_GPA:.2f}", (FONT, 30, "bold")
+            gpa_row, "title", f"{WELCOME_PREVIEW_GPA:.2f}", (FONT, 36, "bold")
         )
         self.welcome_preview_value_label.pack(side="left")
-        self._label(gpa_row, "muted", "/ 4.00", (FONT, 10)).pack(
-            side="left", anchor="s", padx=(px(8), 0), pady=(0, px(8))
+        self._label(gpa_row, "muted", "/ 4.00", (FONT, 13)).pack(
+            side="left", anchor="s", padx=(px(8), 0), pady=(0, px(9))
         )
         self._label(
             inner,
             "accent_text",
             "CUMULATIVE GPA  \u00b7  3 SEMESTERS",
-            (FONT, 8, "bold"),
+            (FONT, 10, "bold"),
         ).pack(anchor="w")
 
         divider = self._track(tk.Frame(inner, height=1, bd=0), "divider")
-        divider.pack(fill="x", pady=(px(10), px(8)))
+        divider.pack(fill="x", pady=(px(12), px(10)))
 
         table = self._frame(inner, "card_plain")
         table.pack(fill="x")
         table.columnconfigure(0, weight=1)
         for column, heading in enumerate(("SUBJECT", "GRADE", "ECTS", "PTS")):
             self._label(
-                table, "muted", heading, (FONT, 8, "bold")
+                table, "muted", heading, (FONT, 10, "bold")
             ).grid(
                 row=0,
                 column=column,
                 sticky="w" if column == 0 else "e",
-                padx=(0, px(8)) if column < 3 else 0,
-                pady=(0, px(4)),
+                padx=(0, px(10)) if column < 3 else 0,
+                pady=(0, px(5)),
             )
         sample_rows = (
             ("Calculus", "BA", "4", "14.00"),
@@ -4769,29 +6821,29 @@ class GpaCalculatorApp(tk.Tk):
         for row_index, row_values in enumerate(sample_rows, start=1):
             for column, value in enumerate(row_values):
                 self._label(
-                    table, "title", value, (FONT, 9)
+                    table, "title", value, (FONT, 12)
                 ).grid(
                     row=row_index,
                     column=column,
                     sticky="w" if column == 0 else "e",
-                    padx=(0, px(8)) if column < 3 else 0,
-                    pady=px(2),
+                    padx=(0, px(10)) if column < 3 else 0,
+                    pady=px(3),
                 )
 
         divider2 = self._track(tk.Frame(inner, height=1, bd=0), "divider")
-        divider2.pack(fill="x", pady=(px(8), px(6)))
+        divider2.pack(fill="x", pady=(px(10), px(8)))
         totals = self._frame(inner, "card_plain")
         totals.pack(fill="x")
-        self._label(totals, "title", "TOTAL", (FONT, 9, "bold")).pack(side="left")
+        self._label(totals, "title", "TOTAL", (FONT, 12, "bold")).pack(side="left")
         self._label(
-            totals, "title", "9 ECTS  \u00b7  32.00 pts", (FONT, 9, "bold")
+            totals, "title", "9 ECTS  \u00b7  32.00 pts", (FONT, 12, "bold")
         ).pack(side="right")
 
         divider3 = self._track(tk.Frame(inner, height=1, bd=0), "divider")
-        divider3.pack(fill="x", pady=(px(10), px(8)))
+        divider3.pack(fill="x", pady=(px(12), px(10)))
         self._label(
-            inner, "muted", "REMEMBERED SEMESTERS", (FONT, 8, "bold")
-        ).pack(anchor="w", pady=(0, px(4)))
+            inner, "muted", "REMEMBERED SEMESTERS", (FONT, 10, "bold")
+        ).pack(anchor="w", pady=(0, px(5)))
         remembered = (
             ("1st Semester", "3.83  \u00b7  30 ECTS"),
             ("2nd Semester", "3.95  \u00b7  30 ECTS"),
@@ -4799,26 +6851,195 @@ class GpaCalculatorApp(tk.Tk):
         )
         for name, detail in remembered:
             row = self._frame(inner, "card_plain")
-            row.pack(fill="x", pady=px(2))
-            self._label(row, "title", name, (FONT, 9)).pack(side="left")
-            self._label(row, "muted", detail, (FONT, 9)).pack(side="right")
+            row.pack(fill="x", pady=px(3))
+            self._label(row, "title", name, (FONT, 12)).pack(side="left")
+            self._label(row, "muted", detail, (FONT, 12)).pack(side="right")
 
         self._label(
             inner,
             "muted",
             "A preview of the main screen. Your own semesters start empty \u2014 "
             "you will add the first subject.",
-            (FONT, 8),
+            (FONT, 10),
             justify="left",
-            wraplength=px(320),
-        ).pack(anchor="w", pady=(px(12), 0))
+            wraplength=px(390),
+        ).pack(anchor="w", pady=(px(14), 0))
+
+    # -- separate assistant window -----------------------------------------
+
+    def _assistant_window_title(self) -> str:
+        if self._asian_mode:
+            return f"{ASSISTANT_NAME_ZH} \u2014 绩点助手"
+        return f"{ASSISTANT_NAME} \u2014 GPA Assistant"
+
+    def _assistant_window_size(self) -> tuple[int, int]:
+        return (
+            self.px(ASSISTANT_WINDOW_WIDTH),
+            self.px(ASSISTANT_CANVAS_HEIGHT + ASSISTANT_FOOTER_HEIGHT),
+        )
+
+    def _build_assistant_window(self) -> None:
+        """Create Mr. Papers' own window (kept on the right of the app)."""
+        self._assistant_bold_font = tkfont.Font(
+            family=FONT, size=12, weight="bold"
+        )
+        self._assistant_regular_font = tkfont.Font(family=FONT, size=12)
+        window = tk.Toplevel(self)
+        window.withdraw()
+        window.title(self._assistant_window_title())
+        window.transient(self)
+        window.resizable(False, False)
+        window.protocol("WM_DELETE_WINDOW", self._on_assistant_window_close)
+        self._track(window, "window")
+        self._assistant_window = window
+
+        self.assistant_frame = self._frame(window, "card_plain")
+        self.assistant_frame.pack(fill="both", expand=True)
+        self.assistant_canvas = tk.Canvas(
+            self.assistant_frame,
+            width=self.px(ASSISTANT_WINDOW_WIDTH),
+            height=self.px(ASSISTANT_CANVAS_HEIGHT),
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.assistant_canvas.pack(side="top", fill="both", expand=True)
+        self._track(self.assistant_canvas, "card_plain")
+
+        # Slim footer inside Mr. Papers' window: the Asian Mode switch lives
+        # at its bottom-right, so it travels with him instead of the main
+        # window.
+        footer = self._frame(
+            self.assistant_frame,
+            "card_plain",
+            height=self.px(ASSISTANT_FOOTER_HEIGHT),
+        )
+        footer.pack(side="bottom", fill="x")
+        footer.pack_propagate(False)
+        self.assistant_footer = footer
+        self.asian_mode_button = ttk.Button(
+            footer,
+            text="Asian Mode",
+            style="Secondary.TButton",
+            command=self._toggle_asian_mode,
+            cursor="hand2",
+        )
+        self.asian_mode_button.pack(
+            side="right", anchor="e", padx=(0, self.px(10)), pady=(0, self.px(8))
+        )
+        self._asian_mode_tooltip = _Tooltip(
+            self.asian_mode_button,
+            self,
+            "Joke mode: Mr. Papers turns Chinese and accepts nothing below a 4.00 GPA",
+        )
+        self._tooltips.append(self._asian_mode_tooltip)
+
+        self._assistant_tip = ASSISTANT_TIPS["greeting"]
+        self._assistant_tip_english = ASSISTANT_TIPS["greeting"]
+        self.assistant_canvas.bind("<Configure>", self._on_assistant_configure)
+        self.assistant_canvas.bind("<Button-1>", self._on_assistant_clicked)
+        self._assistant_canvas_tooltip = _Tooltip(
+            self.assistant_canvas,
+            self,
+            f"Click {ASSISTANT_NAME} for another tip",
+        )
+        self._tooltips.append(self._assistant_canvas_tooltip)
+        try:
+            win_w, win_h = self._assistant_window_size()
+            window.geometry(f"{win_w}x{win_h}")
+        except tk.TclError:
+            pass
+
+    def _position_assistant_window(self) -> None:
+        """Place his window just to the right of the main window."""
+        window = getattr(self, "_assistant_window", None)
+        if window is None:
+            return
+        main_x: int | None = None
+        main_y: int | None = None
+        main_w = 0
+        try:
+            match = _GEOMETRY_RE.match(self.geometry().strip())
+        except tk.TclError:
+            match = None
+        if match and int(match.group(1)) > 1:
+            main_w = int(match.group(1))
+            main_x, main_y = int(match.group(3)), int(match.group(4))
+        else:
+            try:
+                main_w = self.winfo_width()
+                main_x, main_y = self.winfo_rootx(), self.winfo_rooty()
+            except tk.TclError:
+                return
+        if main_w <= 1:
+            main_w = self.px(DEFAULT_WINDOW_WIDTH)
+        if main_x is None or main_y is None:
+            return
+        win_w, win_h = self._assistant_window_size()
+        margin = self.px(ASSISTANT_WINDOW_MARGIN)
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        x = main_x + main_w + self.px(ASSISTANT_WINDOW_GAP)
+        if x + win_w > screen_w - margin:
+            x = screen_w - win_w - margin
+        x = max(margin, x)
+        y = max(
+            margin,
+            min(main_y, max(margin, screen_h - win_h - self.px(40))),
+        )
+        try:
+            window.geometry(f"{win_w}x{win_h}+{int(x)}+{int(y)}")
+        except tk.TclError:
+            pass
+
+    def _show_assistant_window(self) -> None:
+        """Show his window beside the app unless the app is hidden."""
+        window = getattr(self, "_assistant_window", None)
+        if window is None:
+            return
+        try:
+            if self.state() == "withdrawn" or not self.winfo_ismapped():
+                window.withdraw()
+                return
+            self._position_assistant_window()
+            window.deiconify()
+            window.lift()
+            self._draw_assistant()
+        except tk.TclError:
+            pass
+
+    def _on_assistant_window_close(self) -> None:
+        """Closing his window with the X hides him, like the header button."""
+        self.set_assistant_enabled(False)
+
+    def _on_main_window_configure(self, event: object | None = None) -> None:
+        """Follow the main window when it moves or resizes."""
+        widget = getattr(event, "widget", None)
+        if widget is not None and widget is not self:
+            return
+        if not self._assistant_enabled and not getattr(
+            self, "_cat_reward_playing", False
+        ):
+            return
+        window = getattr(self, "_assistant_window", None)
+        if window is None:
+            return
+        try:
+            if self.state() != "withdrawn" and window.state() != "withdrawn":
+                self._position_assistant_window()
+        except tk.TclError:
+            pass
 
     def _show_welcome(self) -> None:
-        self.welcome_start_button.configure(
-            text=f"Start with my {self.semesters[0].name}"
+        self._set_text(
+            self.welcome_start_button,
+            f"Start with my {self.semesters[0].name}",
         )
         self.welcome_frame.place(relx=0, rely=0, relwidth=1, relheight=1)
         self.welcome_frame.lift()
+        footer = getattr(self, "footer_frame", None)
+        if footer is not None:
+            footer.lift()
         self._welcome_visible = True
         self.welcome_start_button.focus_set()
         # Let the window appear first, then count the preview GPA up.
@@ -4867,7 +7088,7 @@ class GpaCalculatorApp(tk.Tk):
 
     def _sync_semester_controls(self) -> None:
         """Refresh the switcher's values and show the active semester."""
-        names = [semester.name for semester in self.semesters]
+        names = [self._localize(semester.name) for semester in self.semesters]
         index = self.active_semester_index
         self.semester_combo.configure(values=names)
         if 0 <= index < len(names):
@@ -4990,8 +7211,8 @@ class GpaCalculatorApp(tk.Tk):
             return "break"
         semester = self._active_semester
         raw = simpledialog.askstring(
-            "Rename semester",
-            "Semester name:",
+            self._localize("Rename semester"),
+            self._localize("Semester name:"),
             initialvalue=semester.name,
             parent=self,
         )
@@ -5032,8 +7253,11 @@ class GpaCalculatorApp(tk.Tk):
         subject_word = "subject" if count == 1 else "subjects"
         detail = f" and its {count} {subject_word}" if count else ""
         if not messagebox.askyesno(
-            "Delete semester",
-            f"Delete \u201c{semester.name}\u201d{detail}?\nThis cannot be undone.",
+            self._localize("Delete semester"),
+            self._localize(
+                f"Delete \u201c{semester.name}\u201d{detail}?\n"
+                "This cannot be undone."
+            ),
             parent=self,
         ):
             self._update_assistant("semester_delete_cancelled")
@@ -5409,11 +7633,11 @@ class GpaCalculatorApp(tk.Tk):
         if mode == MODE_GRADE:
             self.score_entry.grid_remove()
             self.grade_combo.grid()
-            self.input_label.configure(text="Predicted grade")
+            self._set_text(self.input_label, "Predicted grade")
         else:
             self.grade_combo.grid_remove()
             self.score_entry.grid()
-            self.input_label.configure(text="Predicted score (0\u2013100)")
+            self._set_text(self.input_label, "Predicted score (0\u2013100)")
         self._shown_mode = mode
 
     def _focus_active_input(self) -> None:
@@ -5445,7 +7669,7 @@ class GpaCalculatorApp(tk.Tk):
     ) -> None:
         self._feedback_kind = "error" if error else kind
         self._feedback_is_error = self._feedback_kind == "error"
-        self.feedback_label.configure(text=text, fg=self._feedback_color())
+        self._set_text(self.feedback_label, text, fg=self._feedback_color())
 
     def _on_other_field_changed(self, *_args: object) -> None:
         # Any edit clears a stale validation error and refreshes the live
@@ -5470,6 +7694,9 @@ class GpaCalculatorApp(tk.Tk):
         return raw
 
     def _update_preview(self, *_args: object) -> None:
+        # Typing or changing a field means the user is still filling in
+        # courses, so push the reward clip's quiet-pause timer back.
+        self._schedule_gpa_reward_check()
         if self.mode_var.get() == MODE_GRADE:
             if self._correcting_grade:
                 return
@@ -5700,9 +7927,9 @@ class GpaCalculatorApp(tk.Tk):
     def _finish_editing(self) -> None:
         """Leave edit mode (used after saving or cancelling an edit)."""
         self._editing_index = None
-        self.add_button.configure(text="Add subject")
+        self._set_text(self.add_button, "Add subject")
         self.cancel_edit_button.pack_forget()
-        self.add_title_label.configure(text="Add a subject")
+        self._set_text(self.add_title_label, "Add a subject")
 
     def _start_edit(self, _event: object | None = None) -> str:
         selection = self.course_tree.selection()
@@ -5717,8 +7944,8 @@ class GpaCalculatorApp(tk.Tk):
 
         course = self.courses[index]
         self._editing_index = index
-        self.add_button.configure(text="Save changes")
-        self.add_title_label.configure(text="Edit subject")
+        self._set_text(self.add_button, "Save changes")
+        self._set_text(self.add_title_label, "Edit subject")
         if not self.cancel_edit_button.winfo_manager():
             self.cancel_edit_button.pack(side="right", padx=(0, self.px(8)))
 
@@ -5881,8 +8108,10 @@ class GpaCalculatorApp(tk.Tk):
         count = len(self.courses)
         subject_word = "subject" if count == 1 else "subjects"
         if not messagebox.askyesno(
-            "Clear all subjects",
-            f"Remove all {count} {subject_word} from this semester?",
+            self._localize("Clear all subjects"),
+            self._localize(
+                f"Remove all {count} {subject_word} from this semester?"
+            ),
             parent=self,
         ):
             self._update_assistant("clear_cancelled")
@@ -5923,47 +8152,62 @@ class GpaCalculatorApp(tk.Tk):
         return "break"
 
     def set_assistant_enabled(self, enabled: bool, *, save: bool = True) -> None:
-        """Turn Mr. Papers on or off, updating the layout and saved session."""
+        """Turn Mr. Papers on or off, updating the layout and saved session.
+
+        Showing him always starts with his greeting (and greeting clip), even
+        if that same line was on screen before he was hidden.
+        """
         was_enabled = self._assistant_enabled
         self._assistant_enabled = bool(enabled)
-        self._apply_assistant_visibility()
         if self._assistant_enabled and not was_enabled:
-            self._update_assistant()
+            self._assistant_spoken_key = None
+            self._cancel_pending_assistant_voice_job()
+            self._cancel_asian_mode_greeting_job()
+            self._assistant_voice_pending = None
+            self._assistant_tip_countdown = 0
+            self._apply_assistant_visibility()
+            self._assistant_override = "greeting"
+            self._set_assistant_tip(ASSISTANT_TIPS["greeting"])
+        else:
+            self._apply_assistant_visibility()
+            if self._assistant_enabled:
+                self._update_assistant()
         if save:
             self._save_session()
 
     def _apply_assistant_visibility(self) -> None:
-        """Pack or hide the assistant strip and keep the toggle in sync."""
-        if not hasattr(self, "assistant_frame"):
-            return
+        """Show or hide Mr. Papers' window and keep the header toggle in sync."""
         enabled = self._assistant_enabled
         if hasattr(self, "assistant_toggle_button"):
-            self.assistant_toggle_button.configure(
-                text="Hide Mr. Papers" if enabled else "Show Mr. Papers"
+            self._set_text(
+                self.assistant_toggle_button,
+                "Hide Mr. Papers" if enabled else "Show Mr. Papers",
             )
         if hasattr(self, "_assistant_toggle_tooltip"):
-            self._assistant_toggle_tooltip.text = (
+            self._assistant_toggle_tooltip.set_english_text(
                 "Hide Mr. Papers for a calmer calculator"
                 if enabled
                 else "Bring Mr. Papers back for tips and roasts"
             )
+        window = getattr(self, "_assistant_window", None)
         if enabled:
-            if not self.assistant_frame.winfo_manager():
-                table = getattr(self, "course_table_frame", None)
-                options: dict[str, object] = {
-                    "side": "bottom",
-                    "fill": "x",
-                    "pady": (0, self.px(8)),
-                }
-                if table is not None:
-                    options["before"] = table
-                self.assistant_frame.pack(**options)
+            self._show_assistant_window()
             self._draw_assistant()
         else:
+            had_audio = (
+                self._assistant_voice_pending is not None
+                or self._assistant_spoken_key is not None
+            )
+            self._cancel_pending_assistant_voice_job()
+            self._cancel_asian_mode_greeting_job()
             self._assistant_voice_pending = None
-            self._stop_assistant_voice()
-            if self.assistant_frame.winfo_manager():
-                self.assistant_frame.pack_forget()
+            if had_audio:
+                self._stop_assistant_voice()
+            if window is not None:
+                try:
+                    window.withdraw()
+                except tk.TclError:
+                    pass
 
     def _on_assistant_configure(self, _event: object | None = None) -> None:
         self._draw_assistant()
@@ -5975,6 +8219,10 @@ class GpaCalculatorApp(tk.Tk):
         starts the stop / warnings sequence. ``event`` may be None (or carry
         no coordinates), in which case the click counts as a normal one.
         """
+        if getattr(self, "_cat_reward_playing", False):
+            # The stick-man is off screen for the reward clip, so there is
+            # nobody to poke and no tip to advance until it finishes.
+            return "break"
         if not self._assistant_enabled:
             return "break"
         x = getattr(event, "x", None)
@@ -5998,8 +8246,8 @@ class GpaCalculatorApp(tk.Tk):
             tip = self._assistant_verdict_tip()
             if tip is None:
                 tip = ASSISTANT_TIPS["verdict_empty"]
-            self._assistant_override = tip.key
             self._set_assistant_tip(tip)
+            self._assistant_override = self._assistant_tip.key
         else:
             self._assistant_override = key
             self._set_assistant_tip(ASSISTANT_TIPS[key])
@@ -6014,60 +8262,52 @@ class GpaCalculatorApp(tk.Tk):
         x0, y0, x1, y1 = ASSISTANT_PRIVATE_SPOT
         return ox + x0 * k <= x <= ox + x1 * k and oy + y0 * k <= y <= oy + y1 * k
 
+    def _cancel_assistant_close(self) -> None:
+        """Cancel a pending close-after-OUCH countdown, if any."""
+        job = getattr(self, "_assistant_close_job", None)
+        if job is None:
+            return
+        self._assistant_close_job = None
+        try:
+            self.after_cancel(job)
+        except (tk.TclError, ValueError):
+            pass
+
+    def _close_after_private_spot(self) -> None:
+        """Finish the hidden-spot sequence after the last warning clip."""
+        self._assistant_close_job = None
+        if not self._closing:
+            self._on_close()
+
     def _on_assistant_private_click(self) -> str:
-        """One poke on the hidden spot: stop, three warnings, then goodbye."""
+        """One poke on the hidden spot: OUCH, then dare them to do it again.
+
+        Each poke steps through ``ASSISTANT_PRIVATE_KEYS``. After the final
+        warning the app closes once its clip finishes; one more poke while
+        that countdown is running closes it immediately.
+        """
         if self._assistant_close_job is not None:
-            # He is already saying goodbye; one more poke sends you off now.
+            self._cancel_assistant_close()
             self._on_close()
             return "break"
-        step = min(self._assistant_private_step, len(ASSISTANT_PRIVATE_KEYS) - 1)
+        step = self._assistant_private_step % len(ASSISTANT_PRIVATE_KEYS)
         key = ASSISTANT_PRIVATE_KEYS[step]
         self._assistant_private_step += 1
         self._assistant_override = key
         self._set_assistant_tip(ASSISTANT_TIPS[key])
         if step == len(ASSISTANT_PRIVATE_KEYS) - 1:
-            self._schedule_close_after_goodbye()
+            delay = (
+                assistant_voice_duration_ms(key, asian=self._asian_mode)
+                + ASSISTANT_CLOSE_GRACE_MS
+            )
+            self._assistant_close_job = self.after(
+                delay, self._close_after_private_spot
+            )
         return "break"
 
-    def _assistant_voice_duration_ms(self, key: str) -> int | None:
-        """Length in milliseconds of the recorded clip for ``key``, if present."""
-        path = assistant_voice_path(key)
-        if not os.path.exists(path):
-            return None
-        try:
-            import wave
-        except ImportError:  # pragma: no cover - wave ships with CPython
-            return None
-        try:
-            with wave.open(path, "rb") as clip:
-                frames = clip.getnframes()
-                rate = clip.getframerate()
-        except (OSError, EOFError, wave.Error):
-            return None
-        if rate <= 0 or frames <= 0:
-            return None
-        return int(round(frames * 1000.0 / rate))
-
-    def _goodbye_delay_ms(self) -> int:
-        """How long to wait before closing, so warning three can be heard."""
-        clip_ms = self._assistant_voice_duration_ms(ASSISTANT_PRIVATE_KEYS[-1])
-        if clip_ms is None:
-            return ASSISTANT_GOODBYE_DELAY_MS
-        return min(
-            ASSISTANT_GOODBYE_MAX_MS,
-            max(ASSISTANT_GOODBYE_MIN_MS, clip_ms + ASSISTANT_GOODBYE_GRACE_MS),
-        )
-
-    def _schedule_close_after_goodbye(self) -> None:
-        """Close the app by itself once the final warning has had its say."""
-        delay = self._goodbye_delay_ms()
-        self._assistant_close_job = self.after(delay, self._close_after_goodbye)
-
-    def _close_after_goodbye(self) -> None:
-        self._assistant_close_job = None
-        self._on_close()
-
-    def _contextual_assistant_tip(self) -> AssistantTip:
+    def _contextual_assistant_tip(
+        self, *, allow_verdict: bool = True
+    ) -> AssistantTip | None:
         """Pick the tip that fits what is on screen right now."""
         on_target_tab = self.planner_tab_var.get() == PLANNER_TARGET
         if on_target_tab and self._assistant_plan is not None:
@@ -6084,13 +8324,16 @@ class GpaCalculatorApp(tk.Tk):
                 return ASSISTANT_TIPS[key]
         if any(course.credits == 0 for course in self.courses):
             return ASSISTANT_TIPS["zero_ects"]
+        # The opening greeting is reserved for the start of a session; an
+        # empty calculator later on stays silent instead of saying it again.
         if not self.courses:
-            return ASSISTANT_TIPS["greeting"]
+            return None
         if on_target_tab:
             return ASSISTANT_TIPS["target_tab"]
-        verdict = self._assistant_verdict_tip()
-        if verdict is not None:
-            return verdict
+        if allow_verdict:
+            verdict = self._assistant_verdict_tip()
+            if verdict is not None:
+                return verdict
         return ASSISTANT_TIPS["ects"]
 
     def _assistant_verdict_tip(self) -> AssistantTip | None:
@@ -6107,76 +8350,149 @@ class GpaCalculatorApp(tk.Tk):
                 value = None
         if value is None:
             return None
-        key, pose, text = assistant_verdict(
-            value, metric, self._assistant_verdict_step
-        )
+        step = self._assistant_verdict_step
+        key, pose, text = assistant_verdict(value, metric, step)
         self._assistant_verdict_step += 1
-        return AssistantTip(key, pose, text)
+        label = "CGPA" if metric == "CGPA" else "GPA"
+        return AssistantTip(
+            key, pose, text, metric=label, value=value, verdict_step=step
+        )
+
+    def _assistant_tip_is_used(self, tip: AssistantTip) -> bool:
+        """True when this tip was already said in the current app session."""
+        used = self._assistant_used_tip_keys
+        return tip.key in used or self._localized_tip(tip).key in used
+
+    def _assistant_auto_tip_due(self, event_key: str | None) -> bool:
+        """Pace automatic tips while letting errors and milestones react."""
+        if not self._assistant_enabled:
+            # Hidden updates keep the stored bubble state without consuming
+            # (or being blocked by) the visible tip pacing.
+            return True
+        if event_key in ASSISTANT_IMMEDIATE_TIP_EVENTS:
+            self._assistant_tip_countdown = ASSISTANT_TIP_INTERVAL - 1
+            return True
+        if self._assistant_tip_countdown > 0:
+            self._assistant_tip_countdown -= 1
+            return False
+        self._assistant_tip_countdown = ASSISTANT_TIP_INTERVAL - 1
+        return True
 
     def _update_assistant(self, event_key: str | None = None) -> None:
-        """Show the reaction tip ``event_key``, or the contextual tip."""
+        """Show a fresh reaction or contextual tip when it is due.
+
+        Tips are shown at most once per app session, only every few
+        interactions, and only for the event or on-screen state that asked
+        for them. There is no fallback carousel of unrelated tips, and the
+        opening greeting never returns here. Deliberate clicks on Mr. Papers
+        may still replay any tour tip.
+        """
         if not hasattr(self, "assistant_canvas"):
             return
-        if event_key is None:
-            self._assistant_override = None
-            tip = self._contextual_assistant_tip()
-        elif event_key == "verdict":
+        if event_key == "verdict":
             self._assistant_override = "verdict"
             verdict = self._assistant_verdict_tip()
             tip = verdict if verdict is not None else ASSISTANT_TIPS["verdict_empty"]
-        else:
-            self._assistant_override = event_key
-            tip = ASSISTANT_TIPS[event_key]
-            if event_key in ASSISTANT_VERDICT_EVENTS:
-                # A first import into an empty semester keeps its CSV tip;
-                # the next change starts the roast/compliment reactions.
-                empty_import = (
-                    event_key == "imported"
-                    and self._assistant_import_from_empty
-                )
-                if event_key == "imported":
-                    self._assistant_import_from_empty = False
-                if not empty_import:
-                    verdict = self._assistant_verdict_tip()
-                    if verdict is not None:
-                        tip = verdict
-        self._set_assistant_tip(tip)
+            self._set_assistant_tip(tip)
+            self._assistant_override = self._assistant_tip.key
+            return
+        if not self._assistant_auto_tip_due(event_key):
+            return
+        if event_key is None:
+            tip = self._contextual_assistant_tip()
+            if tip is None or self._assistant_tip_is_used(tip):
+                return
+            self._assistant_override = None
+            self._set_assistant_tip(tip)
+            return
+        preferred = ASSISTANT_TIPS[event_key]
+        if self._assistant_tip_is_used(preferred):
+            return
+        self._assistant_override = preferred.key
+        self._set_assistant_tip(preferred)
+
+    def _localized_tip(self, tip: AssistantTip) -> AssistantTip:
+        """Return the tip as Mr. Papers shows it in the active language."""
+        if not self._asian_mode:
+            return tip
+        if tip.key.startswith("verdict_") and tip.metric is not None:
+            metric = tip.metric
+            value = tip.value if tip.value is not None else 0.0
+            step = tip.verdict_step
+            key, pose, text = assistant_verdict_zh(value, metric, step)
+            return AssistantTip(
+                key, pose, text, metric=metric, value=value, verdict_step=step
+            )
+        text = ASSISTANT_TIPS_ZH.get(tip.key)
+        if text is None:
+            text = localize_zh(tip.text)
+        return AssistantTip(tip.key, tip.pose, text)
+
+    def _refresh_assistant_tip_language(self) -> None:
+        """Repaint the current tip in the active language without speaking."""
+        english = getattr(self, "_assistant_tip_english", self._assistant_tip)
+        self._assistant_tip = self._localized_tip(english)
+        if self._assistant_enabled:
+            self._assistant_used_tip_keys.add(self._assistant_tip.key)
+        if self._assistant_enabled or getattr(self, "_cat_reward_playing", False):
+            self._draw_assistant()
 
     def _set_assistant_tip(self, tip: AssistantTip) -> None:
         # Compare with the last tip the assistant spoke, not just the one on
         # screen, so the very first greeting gets its clip too while a
         # repaint or a repeat of the same tip stays silent.
-        changed = tip.key != self._assistant_spoken_key
-        self._assistant_tip = tip
+        self._cancel_asian_mode_greeting_job()
+        self._assistant_tip_english = tip
+        display = self._localized_tip(tip)
+        changed = display.key != self._assistant_spoken_key
+        self._assistant_tip = display
         if not self._assistant_enabled:
             return
+        self._assistant_used_tip_keys.update((tip.key, display.key))
         self._draw_assistant()
         if not changed:
             return
-        self._assistant_spoken_key = tip.key
+        self._assistant_spoken_key = display.key
+        self._cancel_pending_assistant_voice_job()
         self._assistant_voice_pending = None
-        self._play_assistant_voice(tip.key)
+        self._play_assistant_voice(display.key)
 
     def _play_assistant_voice(self, key: str) -> None:
-        """Play the optional recorded clip for ``key`` (Windows, WAV only).
+        """Play the voice clip for ``key`` (Windows, WAV only).
 
-        No clips ship with the app yet: drop a WAV named after the tip key
-        into ``assets/voice/`` and it is played whenever that tip appears.
-        Sessions without a session path (tests and scripts) stay silent, and
-        other platforms simply skip playback.
+        The app bundles English clips in ``assets/voice`` and the heavy-accent
+        Asian Mode clips in ``assets/voice_asian``; drop in your own WAV with
+        the same name to replace one. Missing clips stay silent. Sessions
+        without a session path (tests and scripts) stay silent, and other
+        platforms simply skip playback.
         """
-        if sys.platform != "win32" or not self._session_path:
+        if (
+            sys.platform != "win32"
+            or not self._session_path
+            or not self._assistant_enabled
+            or getattr(self, "_cat_reward_playing", False)
+        ):
             return
-        path = assistant_voice_path(key)
+        path = assistant_voice_path(key, asian=self._asian_mode)
         if not os.path.exists(path):
             return
-        if not self._animations_enabled():
+        self._cancel_pending_assistant_voice_job()
+        if not self._startup_sound_played or not self._animations_enabled():
             # The window may not be mapped yet (first launch): remember the
-            # clip and play it from _on_window_mapped once it is visible.
+            # clip and play it from _on_window_mapped once it is visible and
+            # after the launch chime has finished.
             self._assistant_voice_pending = key
             return
         self._assistant_voice_pending = None
         self._stop_assistant_voice()
+        self._play_sound_file(path)
+
+    def _play_sound_file(self, path: str) -> None:
+        """Start an asynchronous WAV clip on Windows (no-op elsewhere)."""
+        # While the cat reward clip is on screen only its own soundtrack may
+        # play; regular app clips are suppressed until it finishes.
+        if getattr(self, "_cat_reward_playing", False):
+            return
         try:
             import winsound
 
@@ -6189,6 +8505,80 @@ class GpaCalculatorApp(tk.Tk):
         except (ImportError, RuntimeError):
             pass
 
+    def _play_cat_reward_sound(self) -> None:
+        """Play the reward clip's own soundtrack (Windows only)."""
+        if sys.platform != "win32" or not self._session_path:
+            return
+        path = cat_reward_sound_path()
+        if not os.path.exists(path):
+            return
+        try:
+            import winsound
+
+            winsound.PlaySound(
+                path,
+                winsound.SND_FILENAME
+                | winsound.SND_ASYNC
+                | winsound.SND_NODEFAULT,
+            )
+        except (ImportError, RuntimeError):
+            pass
+
+    def _play_asian_mode_sound(self) -> bool:
+        """Play the switch ringtone, replacing any clip already playing.
+
+        Returns True only when the ringtone actually started, so callers can
+        wait for it to finish before speaking.
+        """
+        if (
+            sys.platform != "win32"
+            or not self._session_path
+            or not self._animations_enabled()
+            or getattr(self, "_cat_reward_playing", False)
+        ):
+            return False
+        path = asian_mode_sound_path()
+        if not os.path.exists(path):
+            return False
+        self._stop_assistant_voice()
+        self._play_sound_file(path)
+        return True
+
+    def _cancel_asian_mode_greeting_job(self) -> None:
+        job = getattr(self, "_asian_mode_greeting_job", None)
+        if job is None:
+            return
+        self._asian_mode_greeting_job = None
+        try:
+            self.after_cancel(job)
+        except (tk.TclError, ValueError):
+            pass
+
+    def _schedule_asian_mode_greeting(self, delay_ms: int) -> None:
+        """Greet in Mandarin once the switch ringtone has finished."""
+        self._cancel_asian_mode_greeting_job()
+        try:
+            self._asian_mode_greeting_job = self.after(
+                max(0, delay_ms), self._greet_in_asian_mode
+            )
+        except tk.TclError:
+            self._asian_mode_greeting_job = None
+
+    def _greet_in_asian_mode(self) -> None:
+        self._asian_mode_greeting_job = None
+        if (
+            self._closing
+            or not self._asian_mode
+            or not self._assistant_enabled
+            or getattr(self, "_cat_reward_playing", False)
+        ):
+            return
+        self._assistant_override = "greeting"
+        # The switch greeting is a deliberate reaction to changing language,
+        # so play it even if that same tip was already heard in English.
+        self._assistant_spoken_key = None
+        self._set_assistant_tip(ASSISTANT_TIPS["greeting"])
+
     def _stop_assistant_voice(self) -> None:
         if sys.platform != "win32":
             return
@@ -6199,31 +8589,112 @@ class GpaCalculatorApp(tk.Tk):
         except (ImportError, RuntimeError):
             pass
 
+    def _play_startup_sound(self) -> bool:
+        """Play the launch chime once; return True only if it started now."""
+        if self._startup_sound_played:
+            return False
+        if (
+            sys.platform != "win32"
+            or not self._session_path
+            or not self._animations_enabled()
+        ):
+            return False
+        path = startup_sound_path()
+        if not os.path.exists(path):
+            # No chime to wait for: let Mr. Papers greet at once.
+            self._startup_sound_played = True
+            return False
+        self._startup_sound_played = True
+        self._play_sound_file(path)
+        return True
+
+    def _cancel_pending_assistant_voice_job(self) -> None:
+        if self._assistant_voice_job is None:
+            return
+        try:
+            self.after_cancel(self._assistant_voice_job)
+        except tk.TclError:
+            pass
+        self._assistant_voice_job = None
+
+    def _schedule_pending_assistant_voice(self, key: str) -> None:
+        """Queue the greeting so it starts right after the launch chime."""
+        self._cancel_pending_assistant_voice_job()
+        delay = startup_sound_duration_ms() + ASSISTANT_STARTUP_VOICE_GAP_MS
+        self._assistant_voice_job = self.after(
+            max(0, delay),
+            lambda pending=key: self._play_deferred_assistant_voice(pending),
+        )
+
+    def _play_deferred_assistant_voice(self, key: str) -> None:
+        self._assistant_voice_job = None
+        if (
+            self._closing
+            or not self._assistant_enabled
+            or self._assistant_voice_pending != key
+        ):
+            return
+        self._play_assistant_voice(key)
+
     def _on_window_mapped(self, event: object | None = None) -> None:
-        """Play a clip that was requested before the window was visible."""
+        """Play the launch chime and any clip requested before it was visible."""
         widget = getattr(event, "widget", None)
         if widget is not None and widget is not self:
             return
-        if self._assistant_voice_pending:
+        if self._assistant_enabled:
+            self._show_assistant_window()
+        startup_played = self._play_startup_sound()
+        if self._assistant_voice_pending and self._assistant_enabled:
             key = self._assistant_voice_pending
+            if self._assistant_voice_job is not None:
+                # Already queued behind the chime; a second Map event keeps it.
+                return
+            if startup_played:
+                # Let the chime finish before Mr. Papers says hello.
+                self._schedule_pending_assistant_voice(key)
+            else:
+                self._assistant_voice_pending = None
+                self._play_assistant_voice(key)
+        else:
+            self._cancel_pending_assistant_voice_job()
             self._assistant_voice_pending = None
-            self._play_assistant_voice(key)
+
+    def _assistant_tokens(self, text: str) -> list[tuple[str, bool]]:
+        """Split a tip into drawable tokens; Chinese breaks per character."""
+        cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
+        if not cjk:
+            return [
+                (word, index == 0 and word == ASSISTANT_TIP_PREFIX)
+                for index, word in enumerate(text.split())
+            ]
+        tokens: list[tuple[str, bool]] = []
+        rest = text.strip()
+        if rest.startswith(ASSISTANT_TIP_PREFIX_ZH):
+            tokens.append((ASSISTANT_TIP_PREFIX_ZH, True))
+            rest = rest[len(ASSISTANT_TIP_PREFIX_ZH):]
+        for piece in re.findall(r"[A-Za-z0-9][A-Za-z0-9.%+\-/]*|.", rest):
+            if piece.isspace():
+                continue
+            tokens.append((piece, False))
+        return tokens
+
+    def _assistant_space_join(self, text: str) -> bool:
+        return not any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
     def _wrap_assistant_text(
         self, text: str, max_width: int
     ) -> list[list[tuple[str, bool]]]:
         """Split ``text`` into lines of (word, is_bold) that fit ``max_width``."""
-        words = text.split()
-        if not words:
+        tokens = self._assistant_tokens(text)
+        if not tokens:
             return [[("", False)]]
         bold = self._assistant_bold_font
         regular = self._assistant_regular_font
-        space = regular.measure(" ")
+        space = regular.measure(" ") if self._assistant_space_join(text) else 0
         lines: list[list[tuple[str, bool]]] = []
         current: list[tuple[str, bool]] = []
         width = 0
-        for index, word in enumerate(words):
-            is_bold = index == 0 and word == ASSISTANT_TIP_PREFIX
+        for word, is_bold in tokens:
             font = bold if is_bold else regular
             extra = font.measure(word) + (space if current else 0)
             if current and width + extra > max_width:
@@ -6238,14 +8709,19 @@ class GpaCalculatorApp(tk.Tk):
         return lines
 
     def _draw_assistant(self) -> None:
-        """Repaint the stick-man mascot and his speech bubble."""
+        """Repaint the stick-man mascot with his speech bubble above him."""
         if not hasattr(self, "assistant_canvas"):
+            return
+        if not self._assistant_enabled and not getattr(
+            self, "_cat_reward_playing", False
+        ):
             return
         canvas = self.assistant_canvas
         try:
             canvas.delete("all")
         except tk.TclError:
             return
+        self._cat_reward_item = None
         theme = self.theme
         px = self.px
         tip = self._assistant_tip
@@ -6258,39 +8734,29 @@ class GpaCalculatorApp(tk.Tk):
         width = canvas.winfo_width()
         height = canvas.winfo_height()
         if width <= 1:
-            width = px(500)
+            width = px(ASSISTANT_WINDOW_WIDTH)
         if height <= 1:
             height = px(ASSISTANT_CANVAS_HEIGHT)
 
-        # Stick man in the lower-left corner, in the approved 210 x 240 cell.
-        mascot_h = min(float(height), float(px(ASSISTANT_MASCOT_HEIGHT)))
-        k = mascot_h / 240.0
-        cell_w = 210.0 * k
-        ox = 0.0
-        oy = (height - mascot_h) / 2.0
-        # Remembered so a click can be mapped back into the mascot's units.
-        self._assistant_geometry = (ox, oy, k)
-        self._draw_stickman(canvas, ox, oy, k, tip.pose, line, gold, theme.card)
-
-        # Speech bubble to the right, wrapping the tip text inside it.
-        pad_x = float(px(14))
-        pad_y = float(px(9))
-        tail = float(px(11))
-        x1 = cell_w + tail + float(px(4))
-        x2 = max(x1 + float(px(160)), float(width) - float(px(2)))
+        # Speech bubble at the top, spanning almost the whole window.
+        pad_x = float(px(12))
+        pad_y = float(px(8))
+        margin = float(px(6))
+        x1 = margin
+        x2 = max(x1 + float(px(120)), float(width) - margin)
         lines = self._wrap_assistant_text(tip.text, int(x2 - x1 - 2 * pad_x))
         bold_font = self._assistant_bold_font
         regular_font = self._assistant_regular_font
-        line_h = regular_font.metrics("linespace") + px(1)
+        line_h = regular_font.metrics("linespace") + px(2)
         bubble_h = 2 * pad_y + len(lines) * line_h
-        mid_y = height / 2.0
-        y1 = round(mid_y - bubble_h / 2.0)
+        y1 = margin
         y2 = y1 + bubble_h
-        tail_half = float(px(6))
-        outline = float(max(2, px(2)))
+        outline = float(max(2, px(3)))
+        tail = float(px(14))
+        tail_half = float(px(9))
 
         canvas.create_polygon(
-            *rounded_rect_points(x1, y1, x2, y2, float(px(14))),
+            *rounded_rect_points(x1, y1, x2, y2, float(px(15))),
             smooth=True,
             splinesteps=12,
             fill=bubble_fill,
@@ -6298,15 +8764,42 @@ class GpaCalculatorApp(tk.Tk):
             width=outline,
             tags=("assistant-bubble",),
         )
-        # Tail: a filled triangle pointing at the mascot, then a small patch
-        # that hides its base line so the bubble opens into the tail.
+
+        # Mascot below the bubble, bigger and centred in the remaining space.
+        top_gap = float(px(8))
+        bottom_margin = float(px(5))
+        available_top = y2 + tail + top_gap
+        available = float(height) - bottom_margin - available_top
+        mascot_h = min(
+            float(px(ASSISTANT_MASCOT_HEIGHT)),
+            max(float(px(70)), available),
+        )
+        k = mascot_h / 240.0
+        # Keep the body (local x=100) centred so the hidden spot never moves
+        # when his pose changes between clicks.
+        ox = (float(width) - 200.0 * k) / 2.0
+        oy = float(height) - bottom_margin - mascot_h
+        if available < float(px(70)):
+            oy = available_top
+        self._assistant_geometry = (ox, oy, k)
+
+        # The reward clip replaces the stick-man for a few seconds: he is
+        # left out completely so only the cat stands there, then he comes
+        # back as soon as the clip finishes.
+        if not getattr(self, "_cat_reward_playing", False):
+            self._draw_stickman(
+                canvas, ox, oy, k, tip.pose, line, gold, theme.card, self._asian_mode
+            )
+
+        # Tail pointing down from the bubble towards the mascot's head.
+        tail_x = ox + 100.0 * k
         canvas.create_polygon(
-            x1 - tail,
-            mid_y,
-            x1 + tail_half,
-            mid_y - tail_half,
-            x1 + tail_half,
-            mid_y + tail_half,
+            tail_x - tail_half,
+            y2 - outline * 0.5,
+            tail_x,
+            y2 + tail,
+            tail_x + tail_half,
+            y2 - outline * 0.5,
             fill=bubble_fill,
             outline=line,
             width=outline,
@@ -6314,18 +8807,20 @@ class GpaCalculatorApp(tk.Tk):
             tags=("assistant-tail",),
         )
         canvas.create_rectangle(
-            x1 + 1,
-            mid_y - tail_half + 2,
-            x1 + tail_half + 1,
-            mid_y + tail_half - 2,
+            tail_x - tail_half + 2,
+            y2 - outline,
+            tail_x + tail_half - 2,
+            y2 + outline,
             fill=bubble_fill,
             outline=bubble_fill,
             tags=("assistant-tail",),
         )
 
-        # Words are drawn one by one so "Tip:" can be bold in the accent
-        # colour while the rest of the sentence uses the body ink colour.
-        space = regular_font.measure(" ")
+        # Words are drawn one by one so "Tip:" / "提示：" can be bold in the
+        # accent colour while the rest uses the body ink colour.
+        space = (
+            regular_font.measure(" ") if self._assistant_space_join(tip.text) else 0
+        )
         text_x = x1 + pad_x
         text_y = y1 + pad_y
         for row, words in enumerate(lines):
@@ -6344,6 +8839,11 @@ class GpaCalculatorApp(tk.Tk):
                 )
                 x += font.measure(word) + space
 
+        # Semester reward: the pre-rendered cat clip takes the character's
+        # place, right where he would have been drawn.
+        if getattr(self, "_cat_reward_playing", False):
+            self._paint_cat_reward_frame()
+
     def _draw_stickman(
         self,
         canvas: tk.Canvas,
@@ -6354,23 +8854,31 @@ class GpaCalculatorApp(tk.Tk):
         line: str,
         gold: str,
         head_fill: str,
+        asian: bool = False,
     ) -> None:
         """Draw the approved stick-man mascot in local 210 x 240 units.
 
         ``k`` is pixels per local unit. The arms, legs, mortarboard and props
-        follow ``design/stickman_concept.png`` (wave, tip, thumbs, think); the
-        extra ``cross`` pose (arms folded, frowning) is only used for the
-        stop / warning reactions on his hidden spot.
+        follow ``design/stickman_concept.png`` (wave, tip, thumbs, think);
+        the ``smug`` pose (raised brow, smirk and a little flame) is used for
+        GPA roasts, and the ``cross`` pose (arms folded, frowning) is only
+        used for the stop / warning reactions on his hidden spot. In Asian
+        Mode he wears a big triangular conical hat and a long drooping
+        mustache and goatee, all drawn with the same theme colours so both
+        palettes stay readable.
         """
         if pose not in (
             ASSISTANT_POSE_WAVE,
             ASSISTANT_POSE_TIP,
             ASSISTANT_POSE_THUMBS,
             ASSISTANT_POSE_THINK,
+            ASSISTANT_POSE_SMUG,
             ASSISTANT_POSE_CROSS,
         ):
             pose = ASSISTANT_POSE_WAVE
         tags = ("assistant-mascot",)
+        if asian:
+            tags = tags + ("assistant-asian",)
 
         def p(x: float, y: float) -> tuple[float, float]:
             return (ox + x * k, oy + y * k)
@@ -6382,6 +8890,8 @@ class GpaCalculatorApp(tk.Tk):
             points: Iterable[tuple[float, float]],
             units: float,
             color: str | None = None,
+            extra_tags: tuple[str, ...] = (),
+            smooth: bool = False,
         ) -> None:
             coords: list[float] = []
             for x, y in points:
@@ -6393,7 +8903,8 @@ class GpaCalculatorApp(tk.Tk):
                 width=stroke(units),
                 capstyle=tk.ROUND,
                 joinstyle=tk.ROUND,
-                tags=tags,
+                smooth=smooth,
+                tags=tags + extra_tags,
             )
 
         def circle(
@@ -6457,6 +8968,11 @@ class GpaCalculatorApp(tk.Tk):
         elif pose == ASSISTANT_POSE_THUMBS:
             path([(95, 110), (74, 128), (69, 152)], limb)
             path([(105, 110), (134, 124), (141, 108)], limb)
+        elif pose == ASSISTANT_POSE_SMUG:
+            # One hand on the hip, the other raised with a little flame.
+            path([(95, 110), (72, 128), (86, 146)], limb)
+            path([(105, 110), (136, 116), (154, 96)], limb)
+            path([(154, 96), (160, 86)], 6.2)
         elif pose == ASSISTANT_POSE_CROSS:
             # Arms folded across the chest, elbows out.
             path([(95, 110), (78, 130), (117, 136)], limb)
@@ -6479,20 +8995,46 @@ class GpaCalculatorApp(tk.Tk):
         # Head.
         circle(100, 60, 27, fill=head_fill, outline=line, units=limb)
 
-        # Mortarboard cap with tassel (matches the app icon).
-        board: list[float] = []
-        for x, y in ((100, 12), (142, 30), (100, 48), (58, 30)):
-            px_x, px_y = p(x, y)
-            board.extend((px_x, px_y))
-        canvas.create_polygon(
-            *board,
-            fill=line,
-            outline=line,
-            joinstyle=tk.ROUND,
-            tags=tags,
-        )
-        path([(137, 32), (137, 52)], 4.4)
-        circle(137, 55, 5.4, fill=line)
+        # Headwear: in Asian Mode he wears a big triangular conical straw hat
+        # (like the ones locals wear); otherwise his mortarboard cap with a
+        # tassel (matches the app icon).
+        if asian:
+            hat_tags = tags + ("assistant-asian-hat",)
+            # A big wide conical hat in the style of a traditional Asian
+            # local's hat: apex high, brim as wide as he is, softly curved
+            # underside.
+            hat: list[float] = []
+            for x, y in (
+                (100, 0), (196, 38), (176, 44), (146, 48),
+                (100, 50), (54, 48), (24, 44), (4, 38),
+            ):
+                px_x, px_y = p(x, y)
+                hat.extend((px_x, px_y))
+            canvas.create_polygon(
+                *hat,
+                fill=gold,
+                outline=line,
+                width=stroke(6.2),
+                joinstyle=tk.ROUND,
+                tags=hat_tags,
+            )
+            # Woven band along the brim.
+            path([(16, 36), (54, 43), (100, 45), (146, 43), (184, 36)],
+                 2.6, line, hat_tags, smooth=True)
+        else:
+            board: list[float] = []
+            for x, y in ((100, 12), (142, 30), (100, 48), (58, 30)):
+                px_x, px_y = p(x, y)
+                board.extend((px_x, px_y))
+            canvas.create_polygon(
+                *board,
+                fill=line,
+                outline=line,
+                joinstyle=tk.ROUND,
+                tags=tags,
+            )
+            path([(137, 32), (137, 52)], 4.4)
+            circle(137, 55, 5.4, fill=line)
 
         # Face.
         eye_y = 60 if pose == ASSISTANT_POSE_THINK else 63
@@ -6507,8 +9049,69 @@ class GpaCalculatorApp(tk.Tk):
             arc(81, 63, 119, 93, 15, 165, 6.0)
         elif pose == ASSISTANT_POSE_THINK:
             arc(92, 77, 108, 86, 30, 150, 5.0)
+        elif pose == ASSISTANT_POSE_SMUG:
+            # One raised eyebrow and a sideways smirk.
+            path([(105, 53), (118, 49)], 4.5)
+            arc(88, 70, 118, 94, 20, 135, 5.5)
+        elif asian:
+            # Friendly smile just under his round glasses; the mustache and
+            # long beard below frame it.
+            arc(87, 72, 113, 90, 20, 160, 5.2)
         else:
             arc(84, 64, 116, 88, 25, 155, 5.5)
+
+        if asian:
+            beard_tags = tags + ("assistant-asian-beard",)
+            # Long pointed goatee/beard flowing down over his chest, plus a
+            # thin drooping Fu Manchu mustache, like the classic reference.
+            beard: list[float] = []
+            for x, y in (
+                (91, 85), (100, 90), (109, 85),
+                (109, 101), (106, 117), (103, 135), (100, 155),
+                (97, 135), (94, 117), (91, 101),
+            ):
+                px_x, px_y = p(x, y)
+                beard.extend((px_x, px_y))
+            canvas.create_polygon(
+                *beard,
+                smooth=True,
+                splinesteps=12,
+                fill=line,
+                outline=line,
+                width=stroke(2.4),
+                tags=beard_tags,
+            )
+            # Gold strands keep the long beard readable against his body.
+            path([(100, 97), (100, 143)], 2.0, gold, beard_tags)
+            path([(95, 98), (97, 120), (100, 143)], 1.5, gold, beard_tags)
+            path([(105, 98), (103, 120), (100, 143)], 1.5, gold, beard_tags)
+            # Mustache: two curved strands arching out and drooping well
+            # below his chin on both sides.
+            for side in (-1, 1):
+                path(
+                    [
+                        (100, 77),
+                        (100 + side * 6, 71),
+                        (100 + side * 13, 72),
+                        (100 + side * 16, 80),
+                        (100 + side * 15, 94),
+                    ],
+                    5.0,
+                    line,
+                    beard_tags,
+                    smooth=True,
+                )
+                path(
+                    [
+                        (100 + side * 15, 94),
+                        (100 + side * 13, 107),
+                        (100 + side * 9, 118),
+                    ],
+                    3.4,
+                    line,
+                    beard_tags,
+                    smooth=True,
+                )
 
         # Props.
         if pose == ASSISTANT_POSE_TIP:
@@ -6536,6 +9139,301 @@ class GpaCalculatorApp(tk.Tk):
             for sx, sy in ((168, 70), (178, 92)):
                 path([(sx - 5, sy), (sx + 5, sy)], 3.2, gold)
                 path([(sx, sy - 5), (sx, sy + 5)], 3.2, gold)
+        elif pose == ASSISTANT_POSE_SMUG:
+            # A little gold flame floating above his raised hand.
+            flame_units = [
+                (166, 52),
+                (158, 65),
+                (160, 74),
+                (165, 80),
+                (168, 86),
+                (174, 80),
+                (179, 71),
+                (176, 65),
+                (170, 61),
+            ]
+            flame: list[float] = []
+            for x, y in flame_units:
+                px_x, px_y = p(x, y)
+                flame.extend((px_x, px_y))
+            canvas.create_polygon(
+                *flame,
+                smooth=True,
+                splinesteps=12,
+                fill=gold,
+                outline=line,
+                width=stroke(3.2),
+                tags=tags,
+            )
+            inner = p(167, 75)
+            canvas.create_oval(
+                inner[0] - 3.0 * k,
+                inner[1] - 4.0 * k,
+                inner[0] + 3.0 * k,
+                inner[1] + 2.0 * k,
+                fill=gold,
+                outline=gold,
+                tags=tags,
+            )
+
+        # Asian Mode styling: a small gold lantern hanging beside him under
+        # the big conical hat (lighthearted, not a caricature). The hat,
+        # mustache and long beard are drawn at the head above.
+        if asian:
+            path([(42, 45), (42, 55)], 2.4, line)
+            lantern = p(42, 66)
+            canvas.create_oval(
+                lantern[0] - 9.0 * k, lantern[1] - 11.0 * k,
+                lantern[0] + 9.0 * k, lantern[1] + 11.0 * k,
+                fill=gold, outline=line, width=stroke(2.6), tags=tags,
+            )
+            path([(42, 77), (42, 94)], 2.6, line)
+            path([(39, 94), (42, 101), (45, 94)], 2.2, gold)
+            path([(36, 50), (36, 56)], 2.0, line)
+            path([(48, 50), (48, 56)], 2.0, line)
+
+    # -- semester GPA reward clip -------------------------------------------
+
+    def _active_semester_gpa(self) -> float | None:
+        """GPA of the semester currently on screen, or None when ungraded."""
+        if not self.courses:
+            return None
+        if sum(course.credits for course in self.courses) <= 0:
+            return None
+        try:
+            return calculate_gpa(self.courses).gpa
+        except ValueError:
+            return None
+
+    def _cat_reward_eligible(self) -> bool:
+        """The cat reward needs enough subjects and a GPA above 3.5."""
+        if len(self.courses) < CAT_REWARD_MIN_COURSES:
+            return False
+        gpa = self._active_semester_gpa()
+        return gpa is not None and gpa > CAT_REWARD_GPA_THRESHOLD
+
+    def _cancel_cat_reward_idle(self) -> None:
+        job = getattr(self, "_cat_reward_idle_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._cat_reward_idle_job = None
+
+    def _cat_reward_semester_done(self, semester: Semester) -> bool:
+        return any(
+            done is semester
+            for done in getattr(self, "_cat_reward_done_semesters", [])
+        )
+
+    def _mark_cat_reward_semester(self, semester: Semester) -> None:
+        if not self._cat_reward_semester_done(semester):
+            self._cat_reward_done_semesters.append(semester)
+
+    def _forget_cat_reward_semester(self, semester: Semester) -> None:
+        self._cat_reward_done_semesters = [
+            done
+            for done in getattr(self, "_cat_reward_done_semesters", [])
+            if done is not semester
+        ]
+
+    def _course_form_in_progress(self) -> bool:
+        """True while the user is still editing a subject in the entry form."""
+        if self._editing_index is not None:
+            return True
+        for name in ("name_var", "grade_var", "score_var", "credits_var"):
+            var = getattr(self, name, None)
+            if var is None:
+                continue
+            try:
+                if var.get().strip():
+                    return True
+            except tk.TclError:
+                return False
+        return False
+
+    def _schedule_gpa_reward_check(self) -> None:
+        """Start a quiet-pause timer; the reward plays only if it runs out."""
+        self._cancel_cat_reward_idle()
+        if not getattr(self, "_cat_reward_ready", False) or self._closing:
+            return
+        if self._cat_reward_playing or not self._animations_enabled():
+            return
+        semester = self._active_semester
+        gpa = self._active_semester_gpa()
+        if gpa is None or gpa <= CAT_REWARD_GPA_THRESHOLD:
+            # Dropping to 3.5 or below re-arms the reward for this semester.
+            self._forget_cat_reward_semester(semester)
+            return
+        if not self._cat_reward_eligible():
+            return
+        if self._cat_reward_semester_done(semester):
+            return
+        if self._course_form_in_progress():
+            return
+        try:
+            self._cat_reward_idle_job = self.after(
+                CAT_REWARD_IDLE_MS, self._on_cat_reward_idle
+            )
+        except tk.TclError:
+            self._cat_reward_idle_job = None
+
+    def _on_cat_reward_idle(self) -> None:
+        self._cat_reward_idle_job = None
+        self._maybe_play_gpa_reward()
+
+    def _maybe_play_gpa_reward(self) -> None:
+        """Play the cat clip once, after the semester's GPA has settled > 3.5."""
+        self._cancel_cat_reward_idle()
+        if not getattr(self, "_cat_reward_ready", False) or self._closing:
+            return
+        if self._cat_reward_playing or not self._animations_enabled():
+            return
+        semester = self._active_semester
+        gpa = self._active_semester_gpa()
+        if gpa is None or gpa <= CAT_REWARD_GPA_THRESHOLD:
+            self._forget_cat_reward_semester(semester)
+            return
+        if not self._cat_reward_eligible():
+            return
+        if self._cat_reward_semester_done(semester):
+            return
+        if self._course_form_in_progress():
+            return
+        self._start_cat_reward_clip()
+        if self._cat_reward_playing:
+            self._mark_cat_reward_semester(semester)
+
+    def _start_cat_reward_clip(self) -> None:
+        """Play the reward clip with its own soundtrack, replacing the mascot."""
+        frames = cat_reward_frame_paths()
+        if not frames:
+            return
+        self._cancel_cat_reward_idle()
+        self._cancel_cat_reward_job()
+        self._cancel_asian_mode_greeting_job()
+        self._stop_assistant_voice()
+        self._cancel_pending_assistant_voice_job()
+        self._assistant_voice_pending = None
+        self._cat_reward_playing = True
+        self._cat_reward_frames = frames
+        self._cat_reward_index = 0
+        self._cat_reward_photo = None
+        self._cat_reward_item = None
+        # Show the character's window for the clip even if Mr. Papers was
+        # hidden; he is hidden again as soon as the clip finishes.
+        self._show_assistant_window()
+        self._draw_assistant()
+        # Nothing else in the app can play now, so this is the clip's own
+        # audio track from the MP4.
+        self._play_cat_reward_sound()
+        if self._cat_reward_playing:
+            try:
+                self._cat_reward_job = self.after(
+                    CAT_REWARD_FRAME_MS, self._advance_cat_reward_clip
+                )
+            except tk.TclError:
+                self._cat_reward_job = None
+
+    def _paint_cat_reward_frame(self) -> None:
+        """Draw the current clip frame above the mascot on his canvas."""
+        if not self._cat_reward_playing or not self._cat_reward_frames:
+            return
+        canvas = getattr(self, "assistant_canvas", None)
+        if canvas is None:
+            return
+        index = max(0, min(self._cat_reward_index, len(self._cat_reward_frames) - 1))
+        try:
+            photo = tk.PhotoImage(file=self._cat_reward_frames[index])
+        except tk.TclError:
+            return
+        self._cat_reward_photo = photo
+        width = canvas.winfo_width()
+        height = canvas.winfo_height()
+        if width <= 1:
+            width = self.px(ASSISTANT_WINDOW_WIDTH)
+        if height <= 1:
+            height = self.px(ASSISTANT_CANVAS_HEIGHT)
+        geometry = getattr(self, "_assistant_geometry", None)
+        if geometry is not None:
+            ox, oy, k = geometry
+            center_x = ox + 100.0 * k
+            bottom = oy + 240.0 * k
+        else:
+            center_x = float(width) / 2.0
+            bottom = float(height) - float(self.px(5))
+        center_y = bottom - photo.height() / 2.0
+        try:
+            if self._cat_reward_item is not None:
+                canvas.itemconfigure(self._cat_reward_item, image=photo)
+                canvas.coords(self._cat_reward_item, center_x, center_y)
+                canvas.tag_raise(CAT_REWARD_TAG)
+            else:
+                self._cat_reward_item = canvas.create_image(
+                    center_x,
+                    center_y,
+                    image=photo,
+                    anchor="center",
+                    tags=(CAT_REWARD_TAG,),
+                )
+        except tk.TclError:
+            self._cat_reward_item = None
+
+    def _advance_cat_reward_clip(self) -> None:
+        self._cat_reward_job = None
+        if not self._cat_reward_playing:
+            return
+        if self._closing:
+            self._finish_cat_reward_clip()
+            return
+        self._cat_reward_index += 1
+        if self._cat_reward_index >= len(self._cat_reward_frames):
+            self._finish_cat_reward_clip()
+            return
+        started = time.perf_counter()
+        self._paint_cat_reward_frame()
+        # Decoding a PNG frame takes part of the frame budget, so shorten
+        # the wait by that time to keep the clip near its original 30 fps.
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        delay = max(1, int(round(CAT_REWARD_FRAME_MS - elapsed_ms)))
+        try:
+            self._cat_reward_job = self.after(delay, self._advance_cat_reward_clip)
+        except tk.TclError:
+            self._cat_reward_job = None
+
+    def _finish_cat_reward_clip(self) -> None:
+        self._cancel_cat_reward_job()
+        self._cat_reward_playing = False
+        self._stop_assistant_voice()
+        self._cat_reward_photo = None
+        self._cat_reward_item = None
+        self._cat_reward_frames = []
+        self._cat_reward_index = 0
+        canvas = getattr(self, "assistant_canvas", None)
+        if canvas is not None:
+            try:
+                canvas.delete(CAT_REWARD_TAG)
+            except tk.TclError:
+                pass
+        if self._assistant_enabled:
+            self._draw_assistant()
+        else:
+            window = getattr(self, "_assistant_window", None)
+            if window is not None:
+                try:
+                    window.withdraw()
+                except tk.TclError:
+                    pass
+
+    def _cancel_cat_reward_job(self) -> None:
+        job = getattr(self, "_cat_reward_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._cat_reward_job = None
 
     # -- rendering ----------------------------------------------------------
 
@@ -6568,8 +9466,9 @@ class GpaCalculatorApp(tk.Tk):
             )
 
         count = len(self.courses)
-        self.count_label.configure(
-            text=f"{count} subject" if count == 1 else f"{count} subjects"
+        self._set_text(
+            self.count_label,
+            f"{count} subject" if count == 1 else f"{count} subjects",
         )
 
         if self.courses:
@@ -6579,6 +9478,10 @@ class GpaCalculatorApp(tk.Tk):
 
         self._update_result()
         self._update_action_buttons()
+        # Wait for the user to stop editing before deciding to play the
+        # reward clip; don't let the assistant start a voice clip that the
+        # cat would immediately cut off.
+        self._schedule_gpa_reward_check()
         self._update_assistant(assistant_tip)
 
     def _update_result(self) -> None:
@@ -6619,11 +9522,44 @@ class GpaCalculatorApp(tk.Tk):
                 continue
         return results
 
+    def _open_cgpa_graph(self) -> None:
+        """Open (or bring forward) the separate CGPA graph window."""
+        window = getattr(self, "_cgpa_graph_window", None)
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.refresh()
+                    window.deiconify()
+                    window.lift()
+                    window.focus_set()
+                    return
+            except tk.TclError:
+                pass
+            self._cgpa_graph_window = None
+        try:
+            self._cgpa_graph_window = CgpaGraphWindow(self)
+        except tk.TclError:
+            self._cgpa_graph_window = None
+
+    def _refresh_cgpa_graph_window(self) -> None:
+        """Redraw the graph window if it is open."""
+        window = getattr(self, "_cgpa_graph_window", None)
+        if window is None:
+            return
+        try:
+            if not window.winfo_exists():
+                self._cgpa_graph_window = None
+                return
+            window.refresh()
+        except tk.TclError:
+            self._cgpa_graph_window = None
+
     def _set_cumulative(self, value: float | None, note: str) -> None:
         self._cumulative_value = value
         self._animate_metric("cgpa", self.cgpa_value_label, value)
-        self.cgpa_note_label.configure(text=note)
+        self._set_text(self.cgpa_note_label, note)
         self._update_semester_summary()
+        self._refresh_cgpa_graph_window()
 
     def _update_semester_summary(self) -> None:
         count = len(self.semesters)
@@ -6636,7 +9572,7 @@ class GpaCalculatorApp(tk.Tk):
         text = f"{count} {word} \u00b7 {format_number(total)} ECTS"
         if self._cumulative_value is not None:
             text += f" \u00b7 CGPA {self._cumulative_value:.2f}"
-        self.semester_summary_label.configure(text=text)
+        self._set_text(self.semester_summary_label, text)
 
     def _update_cumulative(self, *_args: object) -> None:
         """Recompute the CGPA, then refresh the target-GPA planner."""
@@ -6678,7 +9614,7 @@ class GpaCalculatorApp(tk.Tk):
         if self.planner_tab_var.get() == PLANNER_TARGET:
             self.scale_body.pack_forget()
             self.target_body.pack(fill="both", expand=True)
-            self.planner_note_label.configure(text="Plan ahead")
+            self._set_text(self.planner_note_label, "Plan ahead")
             self.target_canvas.yview_moveto(0.0)
             self.after_idle(self._sync_target_scrollbar)
             if not (
@@ -6690,7 +9626,7 @@ class GpaCalculatorApp(tk.Tk):
         else:
             self.target_body.pack_forget()
             self.scale_body.pack(fill="both", expand=True)
-            self.planner_note_label.configure(text="4.00 = highest")
+            self._set_text(self.planner_note_label, "4.00 = highest")
         self._update_assistant()
 
     def _plan_color(self, plan: TargetPlan) -> str:
@@ -6735,18 +9671,22 @@ class GpaCalculatorApp(tk.Tk):
     ) -> None:
         self._assistant_plan = None
         self._set_target_entry_styles(invalid_fields)
-        self.target_semester_status_label.configure(text="", fg=self.theme.muted)
-        self.target_semester_hero_label.configure(
-            text="\u2014", fg=self.theme.muted
+        self._set_text(
+            self.target_semester_status_label, "", fg=self.theme.muted
         )
-        self.target_semester_hero_caption_label.configure(text="")
-        self.target_semester_plan_label.configure(
-            text=detail, fg=self.theme.muted
+        self._set_text(
+            self.target_semester_hero_label, "\u2014", fg=self.theme.muted
         )
-        self.target_cgpa_status_label.configure(text="", fg=self.theme.muted)
-        self.target_cgpa_plan_label.configure(text="\u2014", fg=self.theme.muted)
+        self._set_text(self.target_semester_hero_caption_label, "")
+        self._set_text(
+            self.target_semester_plan_label, detail, fg=self.theme.muted
+        )
+        self._set_text(self.target_cgpa_status_label, "", fg=self.theme.muted)
+        self._set_text(
+            self.target_cgpa_plan_label, "\u2014", fg=self.theme.muted
+        )
         self._set_target_cgpa_row_visible(False)
-        self.target_plan_hint_label.configure(text=hint, fg=hint_color)
+        self._set_text(self.target_plan_hint_label, hint, fg=hint_color)
 
     def _update_target_plan(self, *_args: object) -> None:
         """Recalculate what average the remaining ECTS need for the target."""
@@ -6760,6 +9700,7 @@ class GpaCalculatorApp(tk.Tk):
         )
         if not has_input:
             self._reset_target_plan(TARGET_HINT_DEFAULT, self.theme.muted)
+            self._refresh_cgpa_graph_window()
             return
         if not raw_target:
             self._reset_target_plan(
@@ -6768,6 +9709,7 @@ class GpaCalculatorApp(tk.Tk):
                 ("target",),
                 TARGET_TILE_FIX,
             )
+            self._refresh_cgpa_graph_window()
             return
         # Check both boxes even if both are wrong, so each one that needs
         # fixing is outlined in red at the same time.
@@ -6792,6 +9734,7 @@ class GpaCalculatorApp(tk.Tk):
             self._reset_target_plan(
                 error, self.theme.danger_text, invalid, TARGET_TILE_FIX
             )
+            self._refresh_cgpa_graph_window()
             return
         self._set_target_entry_styles(())
 
@@ -6819,34 +9762,42 @@ class GpaCalculatorApp(tk.Tk):
         self._assistant_plan = semester_plan
         color = self._plan_color(semester_plan)
         hero, caption = target_plan_hero(semester_plan)
-        self.target_semester_status_label.configure(
-            text=target_plan_status_label(semester_plan), fg=color
+        self._set_text(
+            self.target_semester_status_label,
+            target_plan_status_label(semester_plan),
+            fg=color,
         )
-        self.target_semester_hero_label.configure(text=hero, fg=color)
-        self.target_semester_hero_caption_label.configure(text=caption)
-        self.target_semester_plan_label.configure(
-            text=describe_target_plan_tile(semester_plan), fg=self.theme.ink
+        self._set_text(self.target_semester_hero_label, hero, fg=color)
+        self._set_text(self.target_semester_hero_caption_label, caption)
+        self._set_text(
+            self.target_semester_plan_label,
+            describe_target_plan_tile(semester_plan),
+            fg=self.theme.ink,
         )
         # The CGPA plan only adds information once another semester exists.
         if archived:
-            self.target_cgpa_status_label.configure(
-                text=target_plan_status_label(cgpa_plan),
+            self._set_text(
+                self.target_cgpa_status_label,
+                target_plan_status_label(cgpa_plan),
                 fg=self._plan_color(cgpa_plan),
             )
-            self.target_cgpa_plan_label.configure(
-                text=describe_target_plan(cgpa_plan), fg=self.theme.ink
+            self._set_text(
+                self.target_cgpa_plan_label,
+                describe_target_plan(cgpa_plan),
+                fg=self.theme.ink,
             )
         else:
-            self.target_cgpa_status_label.configure(
-                text="", fg=self.theme.muted
+            self._set_text(
+                self.target_cgpa_status_label, "", fg=self.theme.muted
             )
-            self.target_cgpa_plan_label.configure(
-                text="\u2014", fg=self.theme.muted
+            self._set_text(
+                self.target_cgpa_plan_label, "\u2014", fg=self.theme.muted
             )
         self._set_target_cgpa_row_visible(bool(archived))
-        self.target_plan_hint_label.configure(
-            text=TARGET_HINT_VALID, fg=self.theme.muted
+        self._set_text(
+            self.target_plan_hint_label, TARGET_HINT_VALID, fg=self.theme.muted
         )
+        self._refresh_cgpa_graph_window()
 
     def _copy_summary(self) -> None:
         if not self.courses:
@@ -6855,9 +9806,21 @@ class GpaCalculatorApp(tk.Tk):
             )
             self._update_assistant("copy_empty")
             return
-        summary = format_summary(self.courses)
+        summary = (
+            format_summary_zh(self.courses)
+            if self._asian_mode
+            else format_summary(self.courses)
+        )
         if self._cumulative_value is not None:
-            summary += f"\n\nCumulative GPA: {self._cumulative_value:.2f} / 4.00"
+            if self._asian_mode:
+                summary += (
+                    f"\n\n\u7d2f\u8ba1\u7ee9\u70b9\uff1a"
+                    f"{self._cumulative_value:.2f} / 4.00"
+                )
+            else:
+                summary += (
+                    f"\n\nCumulative GPA: {self._cumulative_value:.2f} / 4.00"
+                )
         try:
             self.clipboard_clear()
             self.clipboard_append(summary)
@@ -6881,10 +9844,13 @@ class GpaCalculatorApp(tk.Tk):
         )
         path = filedialog.asksaveasfilename(
             parent=self,
-            title=f"Export {semester.name} as CSV",
+            title=self._localize(f"Export {semester.name} as CSV"),
             defaultextension=".csv",
             initialfile=f"{safe_name}_gpa.csv",
-            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+            filetypes=[
+                (self._localize("CSV files"), "*.csv"),
+                (self._localize("All files"), "*.*"),
+            ],
         )
         if not path:
             return
@@ -6913,10 +9879,13 @@ class GpaCalculatorApp(tk.Tk):
             return
         path = filedialog.asksaveasfilename(
             parent=self,
-            title="Export all semesters as CSV",
+            title=self._localize("Export all semesters as CSV"),
             defaultextension=".csv",
             initialfile="all_semesters_gpa.csv",
-            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+            filetypes=[
+                (self._localize("CSV files"), "*.csv"),
+                (self._localize("All files"), "*.*"),
+            ],
         )
         if not path:
             return
@@ -6938,11 +9907,15 @@ class GpaCalculatorApp(tk.Tk):
 
     def _import_csv(self) -> None:
         """Import one semester's courses, or every semester from an Export all file."""
+        self._assistant_import_from_empty = False
         semester = self._active_semester
         path = filedialog.askopenfilename(
             parent=self,
-            title="Import CSV",
-            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+            title=self._localize("Import CSV"),
+            filetypes=[
+                (self._localize("CSV files"), "*.csv"),
+                (self._localize("All files"), "*.*"),
+            ],
         )
         if not path:
             return
@@ -6967,10 +9940,12 @@ class GpaCalculatorApp(tk.Tk):
             new_count = len(imported)
             new_word = "subject" if new_count == 1 else "subjects"
             if not messagebox.askyesno(
-                "Import CSV",
-                f"Replace the {replaced} {old_word} in {semester.name} with the "
-                f"{new_count} {new_word} from {filename}?\n\n"
-                "You can undo this with Ctrl+Z.",
+                self._localize("Import CSV"),
+                self._localize(
+                    f"Replace the {replaced} {old_word} in {semester.name} "
+                    f"with the {new_count} {new_word} from {filename}?\n\n"
+                    "You can undo this with Ctrl+Z."
+                ),
                 parent=self,
             ):
                 self._set_feedback(
@@ -6987,6 +9962,7 @@ class GpaCalculatorApp(tk.Tk):
         self.courses[:] = imported
         self._onboarded = True
         self._hide_welcome()
+        self._assistant_import_from_empty = replaced == 0
         self._refresh("imported")
         self._update_preview()
         message = f"Imported {count} {subject_word} from {filename}."
@@ -7002,6 +9978,7 @@ class GpaCalculatorApp(tk.Tk):
         self, imported_semesters: list[Semester], filename: str
     ) -> None:
         """Replace every semester with those from an Export all CSV."""
+        self._assistant_import_from_empty = False
         current_count = len(self.semesters)
         current_subjects = sum(len(s.courses) for s in self.semesters)
         new_count = len(imported_semesters)
@@ -7013,11 +9990,14 @@ class GpaCalculatorApp(tk.Tk):
             new_sem_word = "semester" if new_count == 1 else "semesters"
             new_subj_word = "subject" if new_subjects == 1 else "subjects"
             if not messagebox.askyesno(
-                "Import all semesters",
-                f"Replace all {current_count} {old_sem_word} "
-                f"({current_subjects} {old_subj_word}) with the {new_count} "
-                f"{new_sem_word} ({new_subjects} {new_subj_word}) from "
-                f"{filename}?\n\nYou can undo this with Ctrl+Z.",
+                self._localize("Import all semesters"),
+                self._localize(
+                    f"Replace all {current_count} {old_sem_word} "
+                    f"({current_subjects} {old_subj_word}) with the "
+                    f"{new_count} {new_sem_word} "
+                    f"({new_subjects} {new_subj_word}) from {filename}?\n\n"
+                    "You can undo this with Ctrl+Z."
+                ),
                 parent=self,
             ):
                 self._set_feedback(
@@ -7045,6 +10025,7 @@ class GpaCalculatorApp(tk.Tk):
         self.score_var.set("")
         self.credits_var.set("")
         self._sync_semester_controls()
+        self._assistant_import_from_empty = current_subjects == 0
         self._refresh("imported")
         self._update_preview()
         subj_word = "subject" if new_subjects == 1 else "subjects"

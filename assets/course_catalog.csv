@@ -1,0 +1,625 @@
+code,name,ects
+AIE204,Neural Computation,4
+AIE206,Reasoning and Agents in AI,6
+AIE299,Summer Training I,6
+AIE301,Pattern Recognition,3
+AIE303,Natural Language Processing,4
+AIE304,Learning in Humans,6
+AIE306,Deep Learning,6
+AIE399,Summer Training II,6
+AIE401,Introduction to Robotics,6
+AIE402,Speech Processing,5
+AIE403,Computer Vision,6
+AIE411,Advanced Data Analysis,6
+AIE412,Information Retrieval and Web Search,5
+AIE414,Deep Reinforcement Learning and Control,5
+AIE415,Mobile Robot Programming,4
+AIE416,Autonomous Agents,6
+AIE417,Introduction to Quantum Computing,5
+AIE418,Computer Animation & Visualization,4
+AIE419,Algorithmic Game Theory and Its Applications,5
+AIE420,Fuzzy Systems,5
+AIE457,AI and Cloud Computing,5
+AIE458,Artificial Intelligence and Internet of Things,6
+AIE491,Senior Project I,6
+AIE492,Senior Project II,6
+AII001,Logic Design,6
+AII002,Systems Simulation,5
+AII003,Software Engineering,6
+AII004,Programming Languages I,7
+AII005,Internet Programming,5
+AII006,Web Design and Programming,5
+AII007,Multimedia Systems,5
+AII009,Systems Engineering,5
+AII010,Safety in Informatics,2
+AII013,Health Information Management,5
+AII015,Advanced Machine Learning and Generative AI,5
+AII020,Systems Analysis and Design,5
+AII102,Programming and Problem Solving,5
+AII104,Discrete Structures,5
+AII106,Introduction to Programming,5
+AII108,Object Oriented Programming,6
+AII201,Data Structures & AI-Assisted Algorithms,6
+AII202,Database Management Systems,5
+AII203,Computer Architecture and Organization,5
+AII204,Electrical Circuits,5
+AII206,Reasoning and Agents in AI,6
+AII242,Animation Technologies,6
+AII302,Operating Systems,6
+AII303,Data Communications and Networking,5
+AII311,Introduction to Management Information Systems,7
+AII320,Data Science,6
+AII351,Embedded Systems,5
+AII352,Visual Programming,5
+AII401,Microprocessor Systems,5
+AII402,Computer Graphics,5
+AII403,Human-Robot Interaction,5
+AII404,Neural Networks,5
+AII405,Computer Hardware,5
+AII406,System Programming,5
+AII407,Programming Languages II,5
+AII408,Advanced Object Oriented Programming,5
+AII409,Object Oriented Programming II,5
+AII410,AI Driven Human Resource Management,6
+AII411,Digital Signal Processing,5
+AII412,Database Applications,5
+AII413,Introduction to Artificial Intelligence,5
+AII415,Decision Making,5
+AII417,Mobile Computing,5
+AII419,Image Processing,5
+AII422,Software Testing,6
+AII426,Economics for Engineers,5
+AII427,Management for Engineers,5
+AII428,E-Government,5
+AII429,Ethics in IT,6
+AII430,Principles of Information Security,6
+AII431,E-Commerce,5
+AII436,Web Technologies,6
+AII439,Occupational Health and Safety I,4
+AII440,Occupational Health and Safety II,2
+AII445,Introduction to Machine Learning,6
+AII452,AI Applications,6
+AII455,E-Learning Systems,4
+AII460,Mobile Application Development,5
+AII461,Fundamentals of Generative Artificial Intelligence,5
+AII499,Project Management,6
+AIT101,Ataturk's Principles and Turkish Reform I,2
+AIT102,Ataturk's Principles and Turkish Reform II,2
+AIT103,Atatürk Principles and Reforms I,2
+AIT104,Atatürk Principles and Reforms II,2
+ARB101,Arabic,5
+AUE100,Orientation,1
+AUE200,Workshop Training (2 Weeks),1
+AUE205,Basic Electricity & Electronics,5
+AUE300,Industrial Training (6 Weeks),3
+AUE305,Introduction to Automotive Eng.,6
+AUE306,Vehicle Component Design,6
+AUE400,Graduation Project,6
+AUE401,Vehicle Dynamics,4
+AUE403,Vehicle Body Design,4
+AUE404,Vehicle Prod. & Syst.,4
+AUE411,Transmission Systems,5
+AUE421,Fuel Cells,5
+AUE422,Internal Combustion Engine Design,5
+AUE431,Electronic Systems in Vehicles,5
+AUE432,Automotive Sensors and Measurement Systems,5
+AUE441,Intelligent Vehicle Technology,6
+AUE442,Electronic Instrumentation,6
+AUE452,Electric and Hybrid Vehicle,5
+BIOE101,Introduction to Bioengineering,3
+BIOE200,Internship I,6
+BIOE202,Polymer Technologies,5
+BIOE204,Thermodynamics,5
+BIOE205,Principles and Applications of Ecology,6
+BIOE208,Genetics,5
+BIOE301,Mass and Heat Transfer,6
+BIOE302,Bioenergy Resources,5
+BIOE304,Nanotechnology,5
+BIOE306,System Design on Bioengineering,5
+BIOE400,Graduation Project I,10
+BIOE402,Graduation Project II,10
+BME101,Introduction to Biomedical Engineering,4
+BME102,Biochemistry,4
+BME110,Medical English,3
+BME200,Internship I,6
+BME202,Biomaterials,5
+BME210,Anatomy and Physiology,4
+BME250,Biostatistics,4
+BME260,Electromagnetic Theories,4
+BME300,Internship II,6
+BME301,Biomedical Sensors,6
+BME303,Biomedical Imaging,5
+BME304,Introduction to Nanotechnology,5
+BME310,Biomedical Electronics,5
+BME311,Biomedical Instrumentation I,5
+BME312,Biomedical Instrumentation II,5
+BME320,Biomechanics,5
+BME321,Artificial Organs,4
+BME333,Biomedical Computer Applications,5
+BME340,Modeling of Biological Systems,5
+BME350,Radiology Physics,5
+BME400,Graduation Project I,10
+BME401,Instrumental Analysis,6
+BME402,Graduation Project II,10
+BME405,Nuclear Medicine,5
+BME407,Ultrasound Imaging,5
+BME427,Artificial Intelligence in Healthcare,5
+BME431,Cardiac Biomechanics and ECG Systems,5
+BME432,Fundamental Applications of Computed Tomography,5
+BME435,Bioinformatics,5
+BME437,X-Ray Based Systems,5
+BME443,Introduction to Tissue Engineering,5
+BME448,Micro and Nano Technologies in Biomedical Engineering,5
+BME452,Biomedical Signal Processing,5
+BME453,Medical Ethics,5
+BME458,Biomedical Equipment Design,5
+BME482,Maintenance and Operation of Medical Devices,5
+CAM100,Campus Orientation,2
+CAR100,Career Planning,2
+CHC100,Cyprus History and Culture,2
+CHM101,General Chemistry,5
+CHM102,General Chemistry II,6
+CHM104,Chemistry For Biological Sciences,5
+CHM122,Organic Chemistry,5
+CHM201,Inorganic Chemistry,5
+CIS222,Social Media Management and Automation,3
+CIS386,Structured Query Programming,6
+CIS400,Graduation Project,6
+CIS403,Graduation Project Proposal,5
+CIS406,Summer Training,3
+CIS420,Information Systems Security,4
+CIS430,Information Systems for Communication,4
+CIS486,Database Programming II,4
+COM001,Computer Engineering Orientation,2
+COM106,Introduction to Programming,6
+COM200,Summer Training I,5
+COM208,Electronics I,5
+COM300,Summer Training II,5
+COM333,Operational Research,5
+COM339,Programming Language Concepts,5
+COM344,Automata Theory,5
+COM362,Signals and Systems for Computer Engineers,6
+COM382,Real Time Systems,5
+COM410,Parallel Computer Architecture,5
+COM414,Digital Control Systems,5
+COM416,Computer Networks,5
+COM430,Programming Languages I,5
+COM447,Advanced Operating System,5
+COM452,Introduction to Parallel Computing,5
+COM454,Advanced Computer Architecture and Organization,5
+COM490,Engineering Design I,7
+COM491,Engineering Design II,8
+CS322,Web Application Development,4
+CSE002,Introduction to Cyber Security Engineering,3
+CSE003,Introduction to Engineering,5
+CSE004,Introduction to Computation and Programming,5
+CSE005,Cryptography Fundamentals,4
+CSE006,Introduction to Computing for Digital Systems Engineering,4
+CSE007,RF Software Engineering,5
+CSE008,Data Communication,5
+CSE009,Computer Networking,5
+CSE010,Systems Engineering,5
+CSE011,Power Systems and Smart Grid Security,6
+CSE012,Transportation Systems Design,6
+CSE013,Engineering Senior Seminar,5
+CSE014,Industrial Control Systems Security,5
+CSE015,Embedded and Real Time Systems,5
+CSE016,Human Factors and Cyber Security Engineering,5
+CSE017,System Security and Resilience,5
+CSE018,Mobile Devices and Network Security,5
+CSE299,Summer Training I,6
+CSE399,Summer Training II,6
+CSE411,Advanced Data Analysis,5
+CSE412,Information Retrieval and Web Search,5
+CSE417,Mobile Programming,5
+CSE418,Internet Programming,5
+CSE428,E-Government,5
+CSE430,Principles of Information Security,5
+CSE431,E-Commerce,5
+CSE445,Introduction to Machine Learning,5
+CSE510,Senior Advanced Design Project I,5
+CSE511,Senior Advanced Design Project II,5
+DAE002,Big Data Systems,5
+DAE003,Data Security and Privacy,4
+DAE004,Cloud Data Engineering and Data Pipelines,5
+DAE005,Engineering Analytics and Decision Support Systems,4
+DAE006,Time Series Analytics and Forecasting,5
+DAE008,Prescriptive Analytics I,4
+DAE010,Prescriptive Analytics II,5
+DAE013,Parallelism and Distributed Systems,5
+DAE014,Advanced Databases and Data Warehousing,5
+DAE016,Engineering Project Management for Analytics,3
+DAE017,Information Retrieval and Analysis,5
+DAE018,Senior Project I,5
+DAE019,Senior Project II,6
+DAE020,Data Visualization,4
+DAE299,Summer Training I,6
+DAE399,Summer Training II,6
+DBT301,Debate Club,5
+EAS101,Principles of Economics I,7
+EAS102,Principles of Economics II,7
+EAS103,Introduction to Business,6
+EAS104,Principles of Management,6
+EAS203,Financial Accounting I,6
+EAS305,Principles of Marketing,6
+EAS308,Operations Research and Management,6
+ECC001,Digital Logic,5
+ECC008,Signals and Systems,6
+ECC013,Engineering Drawing II,6
+ECC101,Introduction to Computers and Programming,5
+ECC102,Programming and Problem Solving,5
+ECC103,Engineering Drawing I,4
+ECC106,Introduction to Programming,6
+ECC107,Biology,3
+ECC204,Electric Circuits,5
+ECC205,Basic Electronics,5
+ECC206,Statics,7
+ECC207,Thermodynamics I,6
+ECC208,Thermodynamics II,5
+ECC209,Manufacturing Technology I,4
+ECC211,Engineering Materials,7
+ECC212,Dynamics,5
+ECC213,Strength of Materials I,5
+ECC214,Electrical Machinery,5
+ECC216,Circuit Theory I,5
+ECC217,Microbiology,6
+ECC218,Electronics I,6
+ECC222,Manufacturing Technology,6
+ECC224,Strength of Materials,6
+ECC276,Electromagnetic Theory,3
+ECC301,Microprocessors,6
+ECC304,Fluid Mechanics I,7
+ECC305,Manufacturing Technology II,5
+ECC306,Heat Transfer I,6
+ECC307,Machine Design I,6
+ECC308,Machine Design II,5
+ECC309,Theory of Machines I,6
+ECC310,Control Systems,5
+ECC314,Dynamics of Machine Systems,6
+ECC316,Heat Transfer,6
+ECC317,Principles of CAE,5
+ECC351,Embedded Systems,5
+ECC356,Electronics II,6
+ECC400,Designing Automated Production,5
+ECC404,Artificial Neural Network,6
+ECC411,Digital Signal Processing,5
+ECC413,Introduction to Artificial Intelligence,5
+ECC415,Decision Making,5
+ECC419,Digital Image Processing,5
+ECC424,Experimental Analysis of Mech. Eng. Systems,8
+ECC425,Internal Combustion Engines,6
+ECC426,Economics for Engineers,5
+ECC427,Management for Engineers,5
+ECC429,Engineering Ethics,5
+ECC433,Heat Treatment,6
+ECC434,Quality Control,6
+ECC437,Robotic Systems,5
+ECC439,Occupational Health and Safety I,4
+ECC440,Occupational Health and Safety II,4
+ECC445,Introduction to Machine Learning,5
+ECC481,Sheet Metal Processes and Mould Design,6
+ECC483,Reverse Engineering Methods,6
+ECON101,Introduction to Economics,5
+EE206,Electrical Machinery,4
+EE424,Process Control Instrumentation Technology,5
+EE432,Mechatronics,6
+EE433,Power Electronics,5
+EE435,Mechatronics,5
+EE451,Digital Electronics,5
+EE454,Digital Control Systems,5
+EE463,Image Processing,6
+EE470,Programmable Logic Controllers,5
+EE471,Power System Analysis I,5
+EE472,Power System Analysis II,5
+EE474,Static Power Conversion,5
+EEE100,Introduction to Electrical and Electronic Engineering,1
+EEE102,Technical Drawing and Electrical Applications,3
+EEE200,Summer Training I,7
+EEE202,Circuit Theory II,4
+EEE210,Computer Application,5
+EEE220,Electrical Measurements,3
+EEE241,Electrical Materials,4
+EEE300,Summer Training II,7
+EEE302,Embedded Systems,4
+EEE324,Linear Control Systems,4
+EEE331,Electromechanical Energy Conv I,6
+EEE332,Electromechanical Energy Conv-II,4
+EEE346,Communication Systems,5
+EEE401,Engineering Design I,5
+EEE402,Engineering Design II,4
+EEE411,Telecommunications,5
+EEE412,Radar Systems,5
+EEE416,Computer Networking,5
+EEE420,Intelligent Control Systems,5
+EEE424,Process Control Instrumentation Technology,5
+EEE425,Satellite Communication Systems,5
+EEE427,Information Theory and Coding,5
+EEE428,Communication Electronics,5
+EEE429,Mobile Communication Systems,5
+EEE433,Power Electronics,5
+EEE435,Mechatronics,5
+EEE454,Digital Control Systems,5
+EEE463,Machine Learning in Computer Vision,5
+EEE469,Electromagnetic Wave Propagation Antennas,5
+EEE470,Programmable Logic Controllers,5
+EEE471,Power System Analysis I,5
+EEE472,Power System Analysis II,5
+EEE473,Power System Protection,5
+EEE474,Static Power Conversion,5
+EEE475,High Voltage Techniques I,5
+EEE476,High Voltage Techniques II,5
+EEE478,Distribution System Techniques,4
+EEE492,Illumination Engineering,4
+EEE494,Introduction to Computer Vision,5
+EEE495,Optimal and Adaptive Control,5
+ENG101,English I,4
+ENG102,English II,3
+ENG201,Oral Communication Skills,3
+ENG202,Academic Writing Skills,3
+ENG210,English III,3
+FRE101,French I,5
+FRE102,French II,5
+GEC212,Introduction to Astronomy and Astrophysics,5
+GEC231,Sustainable Development and Education,3
+GEC351,21st Century Skills,2
+GEC435,Accessibility,3
+GER101,German I,5
+GER102,German II,5
+GRE101,Greek,5
+HIST103,History of Civilization,5
+IND101,Fundamentals of Industrial Engineering,6
+IND102,AI Applications in Industrial Engineering,4
+IND202,Graphing and Optimization Principles,5
+IND204,Statistical Applications in Engineering,5
+IND205,Production and Operations Management I,6
+IND206,Production and Operations Management II,6
+IND208,Factory Internship,7
+IND301,Analysis of Service Systems,7
+IND302,Entrepreneurship & Innovation,5
+IND303,Operational Research I,7
+IND304,Operational Research II,6
+IND306,Service Internship,7
+IND311,Safety & Occupational Management (E),4
+IND312,Lean Thinking (E),5
+IND313,Implementing Industry 4.0,4
+IND314,Decision Theory,4
+IND315,Forecasting,4
+IND316,Supply Chain & Logistics,4
+IND400,Graduation Project,10
+IND401,Transformation Ideas to Projects,7
+IND402,Strategy of Quality,4
+IND403,Auditing Productivity,7
+IND404,Designing the Factory,4
+IND411,Six Sigma,4
+IND412,Digitalization & Industry 4.0,4
+IND413,Economic Principles in Industrial Engineering,5
+IND414,Scheduling,6
+IND415,Fuzzy Systems,6
+IND416,Advanced Operations Management,6
+IND417,Location Techniques & Problems,5
+IND418,Systems Modeling and Simulation,6
+IND434,Quality Engineering (E),4
+ISE299,Summer Training I,6
+ISE301,Geographic Information Systems,5
+ISE399,Summer Training II,6
+ISE412,Health Information Management,5
+ISE413,Strategic Information Systems Management,5
+ISE414,Information in Hospitality and Tourism,5
+ISE415,Accounting Information Systems,5
+ISE428,Forensic Information Systems,5
+ISE430,Human-Computer Interaction,5
+ISE491,Graduation Project I,4
+ISE492,Graduation Project II,5
+MAN101,Introduction to Management,5
+MAN201,Communication for Business I,4
+MCT100,Intr. to Mechatronics Eng.,3
+MCT102,Mechanical Workshop Practice,3
+MCT200,Summer Training I,1
+MCT300,Summer Training II,1
+MCT301,Mech. Components & Instrumentation,5
+MCT310,Computer Applications for Mechatronics Eng.,5
+MCT311,Machine Elements,5
+MCT410,Introduction to Capstone Design,0
+MCT411,Capstone Team Project,12
+MCT435,Mechatronics,0
+ME104,Int. to Mechanical Engineering,6
+ME200,Workshop Training,1
+ME300,Industrial Training,2
+ME400,Graduation Project,8
+ME401,Hydraulic Machinery,6
+ME403,Theory of Machines 2,6
+ME411,"Heating, Ventilating, Air Conditioning & Cooling System",6
+ME416,Solar Energy,6
+ME418,Refrigeration Techniques,6
+ME423,Heat Exchanger Design,6
+ME425,Machine Tools & Tool Design,6
+ME426,Introduction to Finite Element Method,6
+ME427,Engineering Ethics,2
+ME429,Computer Aided Design (CAD),6
+ME431,Energy Conversion Systems,6
+ME433,Mass Transfer,6
+ME441,Fluids Mechanics II,6
+ME442,Gas Dynamics,6
+ME443,Computational Fluid Dynamics,6
+ME450,Power Plant Training,2
+ME451,Advanced Strength of Materials,6
+ME453,Materials Engineering,6
+ME454,Heat Treatment,6
+ME461,Hoisting and Conveying Machines,6
+ME472,Quality Control,6
+MEE100,ME Orientation,2
+MEE218,Applied Mathematics for Mech.Eng.,6
+MEE307,Strength of Materials II,7
+MEE314,Heat Transfer II,6
+MEE400,Graduation Project,6
+MEE401,Hydraulic Machinery,6
+MEE403,Theory of Machines II,6
+MEE411,"Heating, Ventilating, Air Conditioning & Cooling System",6
+MEE415,Wind Engineering,6
+MEE416,Solar Energy,6
+MEE418,Refrigeration Techniques,6
+MEE423,Heat Exchanger Design,6
+MEE425,Machine Tools & Tool Design,6
+MEE426,Introduction to Finite Elements,6
+MEE429,Computer Aided Design,6
+MEE431,Energy Conversion Systems,6
+MEE433,Mass Transfer,6
+MEE441,Fluids Mechanics II,6
+MEE442,Gas Dynamics,6
+MEE453,Materials Engineering,6
+MEE461,Hoisting and Conveying Machines,6
+MEE481,Biofuels,6
+MIS101,Intro. to Information Technologies I,4
+MIS132,Algorithms and Programming Techniques,4
+MIS202,Fundamentals of Programming,4
+MIS207,Introduction to Information Retrieval,6
+MIS210,Introduction to MIS I,6
+MIS223,Management Information Systems II,6
+MIS242,Animation Technologies,4
+MIS246,Database Management,6
+MIS312,Information Systems Security,6
+MIS320,Data Science,6
+MIS321,E-Business Systems,6
+MIS322,System Analysis and Design,6
+MIS368,Programming Language III,4
+MIS400,Project II,6
+MIS401,E-Government,6
+MIS403,Project I,6
+MIS410,Decision Support Systems,6
+MIS412,Cryptography and Coding Theory,4
+MIS414,Multimedia Systems,4
+MIS416,Computer Networks,4
+MIS418,Telecommunication in Businesses,4
+MIS419,Introduction to Artificial Intelligence,4
+MIS420,Enterprise Resource Planning Systems,6
+MIS430,Information Systems for Communication,4
+MIS435,E-Learning Systems,4
+MIS436,Web Technologies,6
+MIS442,Ethical and Social Issues in IS,4
+MIS450,IT Project Management,4
+MIS460,Mobile Application Development,4
+MIS485,Infographic Design,6
+MIS488,Web Development,4
+MIS490,IT and Sustainability,6
+MSN101,Introduction to Materials Science and Nanotechnology Engineering,4
+MSN200,Summer Practice I,7
+MSN201,Material Science I,5
+MSN202,Material Science II,4
+MSN203,Foundations of Nanotechnology,4
+MSN204,Mechanics of Nanomaterials,4
+MSN205,Physical Chemistry and Thermodynamics,5
+MSN206,Materials for Biological and Medical Applications,3
+MSN208,Nanomaterials,3
+MSN300,Summer Practice II,7
+MSN301,Synthesis and Fabrication of Nanoengineering Systems,6
+MSN302,Materials Selection in Engineering Design,5
+MSN303,Introduction to Solid State Chemistry,5
+MSN304,AI-Based Modeling for Biological and Material Systems,4
+MSN305,Phase Transformations and Kinetics,6
+MSN306,Instrumental Methods for Material Science and Nanotechnology Engineering,5
+MSN307,Crystallography of Materials,6
+MSN308,Composite Materials,4
+MSN309,Research Skills in Science,3
+MSN400,Graduation Project,10
+MSN401,Characterization of Nanoengineering Systems,5
+MSN403,Experimental Methods in Material Science,5
+MSN451,Surface Science,5
+MSN452,Polymeric Engineering Materials,5
+MSN453,Introduction to Biomaterials,5
+MSN454,Materials Science of Energy Technologies,5
+MSN455,Fundamentals of Solar Cells,5
+MSN456,Materials Science of Thin Films,5
+MSN457,Micro and Nano Structural Materials and Devices,5
+MSN458,Advanced Technology Materials,5
+MTH101,Calculus I,5
+MTH102,Calculus II,6
+MTH113,Linear Algebra,5
+MTH114,Linear Algebra II,5
+MTH171,Mathematics for Business and Economics I,6
+MTH172,Mathematics for Business and Economics II,6
+MTH201,Differential Equations,6
+MTH214,Mathematics for Engineers,5
+MTH226,Statistics II,6
+MTH232,Mathematics for Engineers,5
+MTH241,Complex Calculus,5
+MTH251,Probability and Statistics,6
+MTH261,Statistics I,6
+MTH262,Statistics II,6
+MTH309,Statistics and Probability for Petroleum Engineers,5
+MTH323,Numerical Analysis,6
+PGE101,Introduction to Petroleum Engineering,4
+PGE201,General Geology,5
+PGE202,Petroleum Geology,5
+PGE204,Applied Mathematics for Petroleum Engineers,5
+PGE218,Rock Properties,6
+PGE220,Fluid Properties,6
+PGE221,Engineering Mechanics,5
+PGE300,Summer Practice I,4
+PGE301,Introduction to Fluid Mechanics,6
+PGE303,Petroleum Production Engineering I,5
+PGE304,Petroleum Production Engineering II,5
+PGE305,Petroleum Reservoir Engineering I,5
+PGE306,Petroleum Reservoir Engineering II,5
+PGE307,Drilling Engineering I,5
+PGE308,Drilling Engineering II,5
+PGE310,Oil and Gas Pipeline System,5
+PGE312,Well Logging,5
+PGE400,Summer Practice II,4
+PGE402,Graduation Project,5
+PGE403,Natural Gas Engineering,5
+PGE405,Petroleum Engineering Design,6
+PGE407,Reservoir Characterization,5
+PGE408,Geophysics for Petroleum Engineers,5
+PGE409,Process Control and Instrumentation,5
+PGE411,Petroleum Property Valuation,5
+PGE413,Globalization and Petroleum Politics,5
+PGE416,Environmental Control in Petroleum Engineering Operations,5
+PGE417,Petroleum and Natural Refining Processes,5
+PGE418,Oil Transportation and Storage,5
+PGE419,Health and Safety for Oil Industry,5
+PGE420,Project Management,5
+PGE421,Introduction to Geothermal Reservoir Engineering,5
+PGE422,Enhanced Oil Recovery,5
+PGE423,Pressure Control,5
+PGE424,Physical and Engineering Properties of Rock,5
+PGE425,Directional Drilling,5
+PGE426,Petroleum Geochemistry,5
+PGE427,Well Stimulation,5
+PGE428,Transportation and Storage of Natural Gas,5
+PGE429,Well Design Control,5
+PGE430,Hydrocarbon Geophysics,5
+PGE431,Geological Maps and Cartography,5
+PGE432,Safety & Environmental Protection,5
+PGE433,Well Design,5
+PGE434,Individual Study,5
+PGE435,Petroleum Fuels Market & Segment,5
+PGE436,Simulating of Geosystems,5
+PGE437,Well Test Analysis,5
+PGE438,Special Operations in Drilling,5
+PGE439,LPG Technology and Sector,5
+PHIL101,Introduction to Philosophy,5
+PHY101,General Physics I,5
+PHY102,General Physics II,6
+PHY201,Introduction to Quantum Physics,4
+POL101,Political Science I,5
+RUS101,Russian,5
+RUS102,Russian II,3
+SOC101,Sociology,5
+SWE202,Software Construction,4
+SWE234,Human Computer Interaction,3
+SWE299,Summer Training I,6
+SWE301,Software Design and Architecture,5
+SWE302,Software Quality Assurance and Testing,4
+SWE304,Software Requirements Analysis,4
+SWE395,Advanced Object Oriented Programming,4
+SWE396,Advanced Object Oriented Programming II,4
+SWE399,Summer Training II,6
+SWE401,Software Project Management,6
+SWE488,Software Applications,3
+SWE491,Graduation Project I,4
+SWE492,Graduation Project II,7
+TDE102,Technical Drawing,6
+TUR101,Turkish Language I,2
+TUR102,Turkish Language II,2
+YIT101,Turkish for Foreigners I,2
+YIT102,Atatürk Principles and Reforms II,2

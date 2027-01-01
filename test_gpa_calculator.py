@@ -18,22 +18,33 @@ from unittest.mock import Mock, patch
 from gpa_calculator import (
     APP_AUTHOR,
     APP_CREDIT,
+    APP_CREDIT_ZH,
     APP_NAME,
+    APP_NAME_ZH,
     APP_VERSION,
     ASSISTANT_CANVAS_HEIGHT,
-    ASSISTANT_GOODBYE_DELAY_MS,
+    ASSISTANT_MASCOT_HEIGHT,
     ASSISTANT_NAME,
+    ASSISTANT_NAME_ZH,
     ASSISTANT_POSE_CROSS,
+    ASSISTANT_POSE_SMUG,
     ASSISTANT_POSE_THINK,
     ASSISTANT_POSE_THUMBS,
     ASSISTANT_POSE_TIP,
     ASSISTANT_POSE_WAVE,
     ASSISTANT_PRIVATE_KEYS,
     ASSISTANT_PRIVATE_SPOT,
+    ASSISTANT_STRICT_KEY,
     ASSISTANT_TIPS,
+    ASSISTANT_TIPS_ZH,
     ASSISTANT_TOUR,
+    ASSISTANT_VERDICT_EVENTS,
+    ASSISTANT_VERDICT_TEMPLATES,
+    ASSISTANT_VERDICT_TEMPLATES_ZH,
+    ASSISTANT_WINDOW_WIDTH,
     CGPA_HINT_NO_GRADES,
     CGPA_HINT_NO_SEMESTER,
+    CAT_REWARD_TAG,
     DARK_THEME,
     DEFAULT_FIRST_SEMESTER_NAME,
     ECTS_NOTICE,
@@ -67,17 +78,34 @@ from gpa_calculator import (
     TARGET_SECURED,
     THEME_DARK,
     THEME_LIGHT,
+    TYPICAL_ECTS_PER_SEMESTER,
     THEMES,
     CatalogCourse,
+    CgpaPoint,
     Course,
+    ProjectedSemester,
     GpaCalculatorApp,
     GpaResult,
     InputError,
     Semester,
     TargetPlan,
     Theme,
+    AssistantTip,
+    assistant_verdict,
+    assistant_verdict_band,
+    assistant_verdict_is_compliment,
+    assistant_verdict_zh,
+    assistant_voice_duration_ms,
     assistant_voice_path,
+    asian_mode_sound_duration_ms,
+    asian_mode_sound_path,
+    startup_sound_duration_ms,
+    startup_sound_path,
     calculate_gpa,
+    cat_reward_frame_paths,
+    cat_reward_sound_path,
+    cgpa_credit_totals,
+    cgpa_history,
     combine_semester_results,
     course_catalog_matches,
     courses_from_csv,
@@ -86,20 +114,25 @@ from gpa_calculator import (
     create_course_from_grade,
     default_semester_name,
     default_session_path,
+    describe_semester_plan,
     describe_target_plan,
     describe_target_plan_tile,
     find_catalog_course,
     format_number,
     format_summary,
+    format_summary_zh,
     get_grade_band,
     grade_for_score,
     load_course_catalog,
     load_session,
+    localize_zh,
     next_default_semester_name,
     next_default_subject_name,
     normalise_semester_name,
     normalise_subject_name,
     parse_credits,
+    project_target_semesters,
+    split_remaining_ects,
     parse_grade,
     parse_remaining_ects,
     parse_score,
@@ -1146,16 +1179,20 @@ class GuiSmokeTests(unittest.TestCase):
                 self.assertGreaterEqual(
                     button.winfo_height(), button.winfo_reqheight(), geometry
                 )
-            # The table sits above the assistant, which sits above the buttons.
+            # The course table sits above the card's action buttons.
             self.assertLessEqual(
                 app.course_tree.winfo_rooty() + app.course_tree.winfo_height(),
-                app.assistant_canvas.winfo_rooty(),
-                geometry,
-            )
-            self.assertLessEqual(
-                app.assistant_canvas.winfo_rooty() + app.assistant_canvas.winfo_height(),
                 app.clear_button.winfo_rooty(),
                 geometry,
+            )
+            # The Asian Mode switch now lives in Mr. Papers' own window footer.
+            self.assertEqual(app.asian_mode_button.winfo_manager(), "pack", geometry)
+            self.assertIs(app.asian_mode_button.master, app.assistant_footer)
+            self.assertIs(app.assistant_footer.master, app.assistant_frame)
+            self.assertIsNot(app.assistant_footer.master, app)
+            # Mr. Papers has his own window and no longer takes course-card space.
+            self.assertIsNot(
+                app.assistant_frame.master, app.course_tree.master.master
             )
 
 
@@ -3515,7 +3552,7 @@ class WelcomeTests(unittest.TestCase):
     def test_window_is_branded_without_any_university_name(self) -> None:
         app = self.app
         self.assertEqual(app.title(), f"{APP_NAME} {APP_VERSION}")
-        self.assertEqual(app.title(), "GPA Calculator 3.11")
+        self.assertEqual(app.title(), "GPA Calculator 3.16")
         all_texts = _collect_texts(app)
         for forbidden in ("Near East", "NEAR EAST", "NEU", "University"):
             self.assertFalse(
@@ -4585,7 +4622,7 @@ class AnimationAndShortcutTests(unittest.TestCase):
     def test_semester_controls_have_hover_hints(self) -> None:
         app = self.app
         texts = [tip.text for tip in app._tooltips]
-        self.assertEqual(len(texts), 16)
+        self.assertEqual(len(texts), 19)
         self.assertTrue(any("Previous semester" in text for text in texts))
         self.assertTrue(any("Next semester" in text for text in texts))
         self.assertTrue(any("Ctrl+N" in text for text in texts))
@@ -4599,6 +4636,7 @@ class AnimationAndShortcutTests(unittest.TestCase):
         self.assertTrue(any("CSV file" in text for text in texts))
         self.assertTrue(any("Load subjects" in text for text in texts))
         self.assertTrue(any("every semester" in text for text in texts))
+        self.assertTrue(any("CGPA graph" in text or "CGPA after every semester" in text for text in texts))
 
     def test_tooltip_shows_while_visible_and_hides_again(self) -> None:
         app = self.app
@@ -4631,6 +4669,7 @@ class AssistantTests(unittest.TestCase):
         except tk.TclError as exc:  # pragma: no cover - only on display-less systems
             self.skipTest(f"Tkinter display is unavailable: {exc}")
         self.app.withdraw()
+        self.app.set_assistant_enabled(True, save=False)
 
     def tearDown(self) -> None:
         if getattr(self, "app", None) is not None:
@@ -4653,6 +4692,16 @@ class AssistantTests(unittest.TestCase):
     def tip_key(self) -> str:
         return self.app._assistant_tip.key
 
+    def reset_tip_pacing(self) -> None:
+        """Let the next automatic update show its tip immediately in tests."""
+        self.app._assistant_tip_countdown = 0
+
+    def assert_verdict(self, metric: str, value: float) -> None:
+        tip = self.app._assistant_tip
+        self.assertEqual(tip.metric, metric)
+        self.assertIsNotNone(tip.value)
+        self.assertEqual(f"{tip.value:.2f}", f"{value:.2f}")
+
     def canvas_fills(self, tag: str) -> set[str]:
         canvas = self.app.assistant_canvas
         return {
@@ -4662,33 +4711,49 @@ class AssistantTests(unittest.TestCase):
 
     # -- placement and drawing ---------------------------------------------
 
-    def test_assistant_sits_under_course_table_with_initial_greeting(self) -> None:
+    def _is_descendant(self, widget: tk.Misc, ancestor: tk.Misc) -> bool:
+        current: tk.Misc | None = widget
+        while current is not None:
+            if current is ancestor:
+                return True
+            current = getattr(current, "master", None)
+        return False
+
+    def test_assistant_opens_in_his_own_window_with_initial_greeting(self) -> None:
         app = self.app
+        window = app._assistant_window
+        self.assertIsNotNone(window)
+        self.assertEqual(window.winfo_class(), "Toplevel")
+        self.assertIs(app.assistant_frame.master, window)
         self.assertEqual(app.assistant_canvas.winfo_manager(), "pack")
-        self.assertIs(app.assistant_frame.master, app.course_tree.master.master)
-        # The action buttons and then the assistant strip are reserved from
-        # the bottom of the card first; the course table is packed last and
-        # takes whatever height is left, so the buttons never get clipped.
-        actions = app.clear_button.master
-        slaves = [str(widget) for widget in app.assistant_frame.master.pack_slaves()]
-        self.assertEqual(len(slaves), 4)  # title row, actions, assistant, table
-        self.assertEqual(str(actions.pack_info()["side"]), "bottom")
-        self.assertEqual(str(app.assistant_frame.pack_info()["side"]), "bottom")
-        self.assertEqual(str(app.course_tree.master.pack_info()["side"]), "top")
-        self.assertEqual(slaves[-1], str(app.course_tree.master))
-        self.assertLess(slaves.index(str(actions)), slaves.index(str(app.assistant_frame)))
-        self.assertLess(
-            slaves.index(str(app.assistant_frame)), slaves.index(str(app.course_tree.master))
+        self.assertEqual(window.winfo_manager(), "wm")
+        # He is no longer inside the Courses card; the card keeps its own
+        # title row, actions and table, and the table gets all the extra room.
+        inner = app.course_tree.master.master
+        slaves = [str(widget) for widget in inner.pack_slaves()]
+        self.assertEqual(len(slaves), 3)  # title row, actions, table
+        self.assertNotIn(str(app.assistant_frame), slaves)
+        self.assertIsNot(app.assistant_frame.master, inner)
+        # The Hide/Show button now sits in the top header next to Theme.
+        self.assertTrue(
+            self._is_descendant(app.assistant_toggle_button, app.header_frame)
+        )
+        self.assertFalse(
+            self._is_descendant(app.assistant_toggle_button, inner)
         )
         self.assertEqual(
             int(app.assistant_canvas.cget("height")),
             app.px(ASSISTANT_CANVAS_HEIGHT),
         )
+        self.assertEqual(
+            int(app.assistant_canvas.cget("width")),
+            app.px(ASSISTANT_WINDOW_WIDTH),
+        )
 
         self.assertEqual(self.tip_key(), "greeting")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_WAVE)
         self.assertIn("GPA assistant", app._assistant_tip.text)
-        self.assertIn(ASSISTANT_NAME, app._assistant_tip.text)
+        self.assertIn("Mister Papers", app._assistant_tip.text)
         self.assertIn("first subject", app._assistant_tip.text)
         self.assertTrue(app.assistant_canvas.find_withtag("assistant-mascot"))
         self.assertEqual(
@@ -4696,9 +4761,83 @@ class AssistantTests(unittest.TestCase):
         )
         self.assertTrue(app.assistant_canvas.find_withtag("assistant-text"))
 
+    def test_speech_bubble_sits_above_the_mascot(self) -> None:
+        app = self.app
+        app._set_assistant_tip(ASSISTANT_TIPS["ects"])
+        app.update_idletasks()
+        canvas = app.assistant_canvas
+        bubble = canvas.bbox("assistant-bubble")
+        tail = canvas.bbox("assistant-tail")
+        mascot = canvas.bbox("assistant-mascot")
+        for box in (bubble, tail, mascot):
+            self.assertIsNotNone(box)
+        assert bubble is not None and tail is not None and mascot is not None
+        # Bubble on top, tail under it, mascot below the tail: the bubble
+        # never overlaps him.
+        self.assertLessEqual(bubble[3], mascot[1])
+        self.assertLessEqual(tail[1], mascot[1])
+        self.assertGreaterEqual(tail[3], bubble[3] - 1)
+        self.assertGreater(tail[1], bubble[1])
+        # Bigger and body-centred in his tall window.
+        self.assertGreaterEqual(mascot[3] - mascot[1], app.px(240))
+        geometry = app._assistant_geometry
+        assert geometry is not None
+        ox, oy, k = geometry
+        self.assertAlmostEqual(
+            ox + 100.0 * k,
+            app.px(ASSISTANT_WINDOW_WIDTH) / 2.0,
+            delta=1.0,
+        )
+        self.assertEqual(oy, app.px(ASSISTANT_CANVAS_HEIGHT) - app.px(5) - app.px(ASSISTANT_MASCOT_HEIGHT))
+        # Everything stays inside his window.
+        bbox = canvas.bbox("all")
+        assert bbox is not None
+        self.assertGreaterEqual(bbox[0], 0)
+        self.assertGreaterEqual(bbox[1], 0)
+        self.assertLessEqual(bbox[2], app.px(ASSISTANT_WINDOW_WIDTH))
+        self.assertLessEqual(bbox[3], app.px(ASSISTANT_CANVAS_HEIGHT))
+
+    def test_assistant_window_opens_to_the_right_of_the_main_window(self) -> None:
+        app = self.app
+        app.minsize(1, 1)
+        app.geometry("1050x800+30+30")
+        app.deiconify()
+        try:
+            app.update()
+            window = app._assistant_window
+            assert window is not None
+            self.assertEqual(window.state(), "normal")
+            self.assertTrue(window.winfo_ismapped())
+            self.assertGreaterEqual(
+                window.winfo_x(),
+                app.winfo_x() + app.winfo_width(),
+            )
+            self.assertLessEqual(
+                window.winfo_x() + window.winfo_width(),
+                app.winfo_screenwidth(),
+            )
+            self.assertGreater(window.winfo_height(), app.winfo_height() // 2)
+            # Moving the app takes his window along.
+            app.geometry("1050x800+80+40")
+            app.update()
+            self.assertGreaterEqual(
+                window.winfo_x(),
+                app.winfo_x() + app.winfo_width(),
+            )
+        finally:
+            app.withdraw()
+        # Hiding the app hides his window too; showing it brings him back.
+        self.assertEqual(app._assistant_window.state(), "withdrawn")
+        app.deiconify()
+        try:
+            app.update()
+            self.assertEqual(app._assistant_window.state(), "normal")
+        finally:
+            app.withdraw()
+
     def test_canvas_draws_mascot_bubble_and_bold_tip_prefix(self) -> None:
         app, theme = self.app, LIGHT_THEME
-        app._update_assistant("ects")
+        app._update_assistant("edit_hint")
         canvas = app.assistant_canvas
 
         bubble = canvas.find_withtag("assistant-bubble")
@@ -4750,6 +4889,7 @@ class AssistantTests(unittest.TestCase):
             ASSISTANT_POSE_TIP,
             ASSISTANT_POSE_THUMBS,
             ASSISTANT_POSE_THINK,
+            ASSISTANT_POSE_SMUG,
             ASSISTANT_POSE_CROSS,
         }
         self.assertEqual(
@@ -4765,13 +4905,21 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(ASSISTANT_TIPS[key].pose, ASSISTANT_POSE_CROSS)
             self.assertNotIn(key, ASSISTANT_TOUR)
         for key in ASSISTANT_TOUR:
+            if key == "verdict":
+                # A pseudo-key resolved live into a GPA / CGPA verdict.
+                continue
             self.assertIn(key, ASSISTANT_TIPS)
+        wrap_width = (
+            app.px(ASSISTANT_WINDOW_WIDTH)
+            - 2 * app.px(6)
+            - 2 * app.px(12)
+        )
         for key, tip in ASSISTANT_TIPS.items():
             self.assertEqual(tip.key, key)
             with self.subTest(tip=key):
-                # At the narrowest supported window the bubble text is about
-                # 380 px wide; every tip must fit in at most three lines.
-                lines = app._wrap_assistant_text(tip.text, app.px(380))
+                # The speech bubble spans his 320 px wide window; every tip
+                # must fit in the bubble in at most three lines.
+                lines = app._wrap_assistant_text(tip.text, wrap_width)
                 self.assertLessEqual(len(lines), 3)
                 self.assertEqual(
                     " ".join(word for line in lines for word, _ in line),
@@ -4782,7 +4930,7 @@ class AssistantTests(unittest.TestCase):
                         (app._assistant_bold_font if bold else app._assistant_regular_font).measure(word)
                         for word, bold in line
                     ) + app._assistant_regular_font.measure(" ") * (len(line) - 1)
-                    self.assertLessEqual(width, app.px(380))
+                    self.assertLessEqual(width, wrap_width)
 
                 app._set_assistant_tip(tip)
                 self.assertEqual(self.tip_key(), key)
@@ -4793,49 +4941,94 @@ class AssistantTests(unittest.TestCase):
                 assert bbox is not None
                 self.assertGreaterEqual(bbox[0], 0)
                 self.assertGreaterEqual(bbox[1], 0)
-                self.assertLessEqual(bbox[2], app.px(500))
+                self.assertLessEqual(bbox[2], app.px(ASSISTANT_WINDOW_WIDTH))
                 self.assertLessEqual(bbox[3], app.px(ASSISTANT_CANVAS_HEIGHT))
+                bubble = canvas.bbox("assistant-bubble")
+                mascot = canvas.bbox("assistant-mascot")
+                assert bubble is not None and mascot is not None
+                self.assertLessEqual(bubble[3], mascot[1])
 
     # -- contextual tips ----------------------------------------------------
 
-    def test_after_first_subject_state_shows_ects_tip(self) -> None:
+    def test_after_first_subject_tips_are_paced_and_input_skips_gpa_commentary(
+        self,
+    ) -> None:
         app = self.app
         self.add_grade("Calculus", "BA", "4")
         self.assertEqual(self.tip_key(), "first_subject")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
-        # Once the reaction passes, the steady-state tip is the ECTS reminder.
+        # A contextual update may show the live verdict once...
+        self.reset_tip_pacing()
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
-        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
+        self.assertEqual(self.tip_key(), "verdict_elite")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        self.assert_verdict("GPA", 3.50)
         self.assertEqual(
-            app._assistant_tip.text, f"Tip: {ECTS_NOTICE}"
+            app._assistant_tip.text, ASSISTANT_VERDICT_TEMPLATES["elite"][0]
         )
 
+        # ...but the same automatic update never repeats or replaces it with
+        # an unrelated fallback tip.
+        app._update_assistant()
+        self.assertEqual(self.tip_key(), "verdict_elite")
+
+        # Adding another course gets its normal reaction, not a GPA verdict.
+        self.reset_tip_pacing()
         self.add_grade("Physics", "AA", "3")
         self.assertEqual(self.tip_key(), "added")
-        app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertFalse(self.tip_key().startswith("verdict_"))
 
-    def test_zero_ects_added_gives_zero_ects_tip(self) -> None:
+    def test_tips_are_paced_and_greeting_never_returns_automatically(self) -> None:
+        app = self.app
+        self.assertEqual(self.tip_key(), "greeting")
+        # An empty automatic context has no greeting to fall back to.
+        self.assertIsNone(app._contextual_assistant_tip())
+
+        self.add_grade("Calculus", "BA", "4")
+        self.assertEqual(self.tip_key(), "first_subject")
+        # The next three interactions stay quiet while the tip cooldown runs.
+        for name in ("Physics", "Lab", "Chemistry"):
+            self.add_grade(name, "AA", "3")
+            self.assertEqual(self.tip_key(), "first_subject")
+        # The fourth interaction after the tip earns another fresh line.
+        self.add_grade("Biology", "AA", "3")
+        self.assertEqual(self.tip_key(), "added")
+        # Errors still react immediately even while pacing is cooling down.
+        app.name_var.set("Broken")
+        app.grade_var.set("BB")
+        app._add_course()  # missing ECTS
+        self.assertEqual(self.tip_key(), "add_error")
+
+    def test_zero_ects_added_gives_zero_ects_tip_once(self) -> None:
         app = self.app
         self.add_grade("Seminar", "AA", "0")
         self.assertEqual(self.tip_key(), "zero_ects")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THINK)
-        self.assertIn("0 ECTS", app._assistant_tip.text)
+        self.assertIn("zero ECTS", app._assistant_tip.text)
 
+        # Repeating the same automatic context does not repeat the tip.
         app._update_assistant()
         self.assertEqual(self.tip_key(), "zero_ects")
 
-        # Adding a normal subject removes the warning from the steady state.
+        # Adding a normal subject gets a fresh reaction, not a GPA verdict.
+        self.reset_tip_pacing()
         self.add_grade("Calculus", "BA", "4")
         self.assertEqual(self.tip_key(), "added")
+        self.assertFalse(self.tip_key().startswith("verdict_"))
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "zero_ects")  # the 0-ECTS subject remains
+        self.assertEqual(self.tip_key(), "added")
+
+        # Removing the 0-ECTS subject is a removal reaction; the contextual
+        # verdict appears only once it is requested and still fresh.
+        self.reset_tip_pacing()
         app.course_tree.selection_set("0")
         app._remove_selected()
+        self.assertEqual(self.tip_key(), "removed")
+        self.reset_tip_pacing()
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertEqual(self.tip_key(), "verdict_elite")
+        self.assert_verdict("GPA", 3.50)
 
     def test_invalid_add_asks_to_fix_field(self) -> None:
         app = self.app
@@ -4861,23 +5054,35 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_WAVE)
         self.assertIn("CGPA", app._assistant_tip.text)
 
+        # "first_subject" was already said earlier this session, so it stays
+        # quiet instead of repeating it or pulling a fallback tip.
         self.add_grade("Physics", "AA", "3")
-        app._update_assistant()
-        self.assertEqual(self.tip_key(), "cgpa")
+        self.assertNotEqual(self.tip_key(), "first_subject")
+        self.assertEqual(self.tip_key(), "new_semester")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_WAVE)
+
+        self.reset_tip_pacing()
+        self.add_grade("Lab", "BB", "3")
+        self.assertEqual(self.tip_key(), "added")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
-        self.assertIn("CGPA", app._assistant_tip.text)
+        self.reset_tip_pacing()
+        app._update_assistant()
+        self.assertEqual(self.tip_key(), "verdict_elite")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        self.assert_verdict("CGPA", 3.50)  # (14 + 12 + 9) / 10
 
         with patch("gpa_calculator.messagebox.askyesno", return_value=True):
             self.assertEqual(app._delete_semester(), "break")
         self.assertEqual(self.tip_key(), "semester_deleted")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertEqual(self.tip_key(), "semester_deleted")
 
     def test_copy_and_export_react(self) -> None:
         app = self.app
         self.add_grade("Calculus", "BA", "4")
 
+        self.reset_tip_pacing()
         with patch.object(app, "clipboard_clear"), patch.object(
             app, "clipboard_append"
         ), patch.object(app, "update_idletasks"):
@@ -4885,6 +5090,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.tip_key(), "copied")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
+        self.reset_tip_pacing()
         with tempfile.TemporaryDirectory() as folder:
             target = os.path.join(folder, "gpa.csv")
             with patch(
@@ -4927,14 +5133,20 @@ class AssistantTests(unittest.TestCase):
     def test_edit_save_cancel_remove_undo_and_clear_tips(self) -> None:
         app = self.app
         self.add_grade("Calculus", "BA", "4")
+        self.reset_tip_pacing()
         self.add_grade("Physics", "AA", "3")
+        self.assertEqual(self.tip_key(), "added")
+        self.reset_tip_pacing()
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertEqual(self.tip_key(), "verdict_elite")
+        self.assert_verdict("GPA", 3.71)
 
+        self.reset_tip_pacing()
         app.course_tree.selection_set("0")
         app._start_edit()
         self.assertEqual(self.tip_key(), "editing")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
+        self.reset_tip_pacing()
         app._cancel_edit()
         self.assertEqual(self.tip_key(), "edit_cancelled")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
@@ -4942,24 +5154,31 @@ class AssistantTests(unittest.TestCase):
         app.course_tree.selection_set("0")
         app._start_edit()
         app.grade_var.set("AA")
+        self.reset_tip_pacing()
         app._add_course()
         self.assertEqual(self.tip_key(), "updated")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
         app.course_tree.selection_set("0")
+        self.reset_tip_pacing()
         app._remove_selected()
         self.assertEqual(self.tip_key(), "removed")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
+        self.reset_tip_pacing()
         self.assertEqual(app._undo(), "break")
         self.assertEqual(self.tip_key(), "undo")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
+        self.reset_tip_pacing()
         with patch("gpa_calculator.messagebox.askyesno", return_value=True):
             app._clear_all()
         self.assertEqual(self.tip_key(), "cleared")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
+        self.reset_tip_pacing()
         self.assertEqual(app._undo(), "break")
-        self.assertEqual(self.tip_key(), "undo")
+        # The already-used "undo" line is not repeated automatically.
+        self.assertEqual(self.tip_key(), "cleared")
+        self.assertFalse(self.tip_key().startswith("verdict_"))
         self.assertEqual(len(app.courses), 2)
 
     def test_course_list_tips_explain_how_to_change_ects(self) -> None:
@@ -4982,20 +5201,24 @@ class AssistantTests(unittest.TestCase):
         app._add_course()
         self.assertEqual(self.tip_key(), "first_subject")
 
-        # Adding the picked course points at the subject for later fixes.
+        # Picking again keeps the earlier tip without repeating
+        # "catalog_pick" automatically.
         app.name_var.set(cse.choice)
         app._on_course_chosen()
-        self.assertEqual(self.tip_key(), "catalog_pick")
+        self.assertEqual(self.tip_key(), "first_subject")
         app.grade_var.set("BB")
+        self.reset_tip_pacing()
         app._add_course()
         self.assertEqual(self.tip_key(), "added_from_list")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
-        self.assertIn("Double-click", app._assistant_tip.text)
+        self.assertIn("Double-click", ASSISTANT_TIPS["added_from_list"].text)
+        self.assertFalse(self.tip_key().startswith("verdict_"))
 
-        # A bare code finds the course and mentions changing its ECTS.
+        # A bare code finds the course and uses its ECTS.
         other = next(course for course in app.course_catalog if course.code != cse.code)
         app.name_var.set(other.code)
         app.grade_var.set("BB")
+        self.reset_tip_pacing()
         app._add_course()
         self.assertEqual(
             [c.name for c in app.courses], [cse.subject, cse.subject, other.subject]
@@ -5003,7 +5226,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(app.courses[2].credits, other.ects)
         self.assertEqual(self.tip_key(), "code_added")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
-        self.assertIn("ECTS", app._assistant_tip.text)
+        self.assertIn("ECTS", ASSISTANT_TIPS["code_added"].text)
 
     def test_ects_fix_and_invalid_ects_tips(self) -> None:
         app = self.app
@@ -5018,21 +5241,23 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THINK)
         self.assertIn("ECTS", app._assistant_tip.text)
 
-        # Correcting the ECTS in edit mode is celebrated.
+        # Correcting the ECTS in edit mode is celebrated as an edit.
         app.name_var.set("")
         app.grade_var.set("")
         app.credits_var.set("")
         app.course_tree.selection_set("0")
+        self.reset_tip_pacing()
         app._start_edit()
         self.assertEqual(self.tip_key(), "editing")
         app.credits_var.set("6")
+        self.reset_tip_pacing()
         app._add_course()
         self.assertEqual(self.tip_key(), "ects_edited")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
         self.assertEqual(app.courses[0].credits, 6.0)
 
         # Setting it to 0 brings the 0-ECTS reminder; raising a 0-ECTS
-        # subject above 0 confirms it counts again.
+        # subject above 0 confirms the fix, not a GPA verdict.
         app.course_tree.selection_set("0")
         app._start_edit()
         app.credits_var.set("0")
@@ -5041,6 +5266,7 @@ class AssistantTests(unittest.TestCase):
         app.course_tree.selection_set("0")
         app._start_edit()
         app.credits_var.set("3")
+        self.reset_tip_pacing()
         app._add_course()
         self.assertEqual(self.tip_key(), "ects_fixed")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
@@ -5051,6 +5277,7 @@ class AssistantTests(unittest.TestCase):
         app.mode_score_button.invoke()
         self.assertEqual(self.tip_key(), "score_mode")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
+        self.reset_tip_pacing()
         app.mode_grade_button.invoke()
         self.assertEqual(self.tip_key(), "grade_mode")
 
@@ -5068,11 +5295,13 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.tip_key(), "undo_empty")
 
         # Cancelling Clear and Delete is acknowledged without changing data.
+        self.reset_tip_pacing()
         with patch("gpa_calculator.messagebox.askyesno", return_value=False):
             app._clear_all()
         self.assertEqual(self.tip_key(), "clear_cancelled")
         self.assertEqual(len(app.courses), 1)
 
+        self.reset_tip_pacing()
         with patch("gpa_calculator.simpledialog.askstring", return_value="Fall 2026"):
             app._rename_semester()
         self.assertEqual(self.tip_key(), "semester_renamed")
@@ -5080,6 +5309,7 @@ class AssistantTests(unittest.TestCase):
 
         app._new_semester()
         self.add_grade("Physics", "AA", "3")
+        self.reset_tip_pacing()
         with patch("gpa_calculator.messagebox.askyesno", return_value=False):
             app._delete_semester()
         self.assertEqual(self.tip_key(), "semester_delete_cancelled")
@@ -5093,20 +5323,27 @@ class AssistantTests(unittest.TestCase):
         app.update()
         app.course_tree.selection_set(("0", "1"))
         app.update()
+        self.reset_tip_pacing()
         app._remove_selected()
         self.assertEqual(self.tip_key(), "removed_multiple")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
         self.assertEqual([c.name for c in app.courses], ["C"])
 
+        self.reset_tip_pacing()
         self.assertEqual(app._undo(), "break")
         self.assertEqual(self.tip_key(), "undo")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
         app.update()
         app.course_tree.selection_set(("0", "1"))
         app.update()
         app._remove_selected()
+        # The removal line was already said, so the bubble stays quiet.
+        self.assertEqual(self.tip_key(), "undo")
+        self.assertFalse(self.tip_key().startswith("verdict_"))
         app.update()
         app.course_tree.selection_set("0")
         app.update()
+        self.reset_tip_pacing()
         app._remove_selected()
         self.assertEqual(app.courses, [])
         self.assertEqual(self.tip_key(), "removed_last")
@@ -5118,40 +5355,48 @@ class AssistantTests(unittest.TestCase):
         app = self.app
         # One 10-ECTS subject with CC (2.0): 20 quality points.
         self.add_grade("Calculus", "CC", "10")
+        self.reset_tip_pacing()
         app.target_tab_button.invoke()
         self.assertEqual(self.tip_key(), "target_tab")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_TIP)
 
+        self.reset_tip_pacing()
         app.target_gpa_var.set("3.5")  # no remaining ECTS yet: 0.30 short
         self.assertEqual(self.tip_key(), "target_not_enough")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THINK)
 
+        self.reset_tip_pacing()
         app.target_remaining_ects_var.set("10")  # would need 5.00
         self.assertEqual(self.tip_key(), "target_impossible")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THINK)
 
+        self.reset_tip_pacing()
         app.target_remaining_ects_var.set("30")  # needs exactly 4.00
         self.assertEqual(self.tip_key(), "target_reachable")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
+        self.reset_tip_pacing()
         app.target_gpa_var.set("0.5")  # 0.5 x 40 = 20 points: already secured
         self.assertEqual(self.tip_key(), "target_secured")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
+        self.reset_tip_pacing()
         app.target_gpa_var.set("2.0")
+        self.reset_tip_pacing()
         app.target_remaining_ects_var.set("0")  # 20 / 10 = 2.00 reached
         self.assertEqual(self.tip_key(), "target_achieved")
         self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
 
         app.target_gpa_var.set("")
-        self.assertEqual(self.tip_key(), "target_tab")
+        # The generic target tip was already said, so it is not repeated.
+        self.assertNotEqual(self.tip_key(), "target_tab")
         app.target_remaining_ects_var.set("")
         self.assertIsNone(app._assistant_plan)
 
-        # An invalid target resets the plan, so the generic target tip returns.
+        # An invalid target resets the plan without repeating the target tip.
         app.target_gpa_var.set("9")
         self.assertIsNone(app._assistant_plan)
-        self.assertEqual(self.tip_key(), "target_tab")
+        self.assertNotEqual(self.tip_key(), "target_tab")
         self.assertIn("between 0 and 4", app.target_plan_hint_label.cget("text"))
 
     def test_target_tips_need_the_target_tab_and_fall_back_to_state(self) -> None:
@@ -5159,24 +5404,34 @@ class AssistantTests(unittest.TestCase):
         self.add_grade("Calculus", "CC", "10")
         app.target_gpa_var.set("3.5")
         app.target_remaining_ects_var.set("30")
-        # Just typing in the (hidden) planner fields does not replace the tip
-        # while the Grading scale tab is showing.
+        # Requesting the contextual tip on the scale tab shows the live
+        # verdict; it is the contextual state, not a per-course comment.
+        self.reset_tip_pacing()
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertEqual(self.tip_key(), "verdict_warn")
+        self.assert_verdict("GPA", 2.00)
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_SMUG)
 
+        self.reset_tip_pacing()
         app.target_tab_button.invoke()
         self.assertEqual(self.tip_key(), "target_reachable")
         app.scale_tab_button.invoke()
-        self.assertEqual(self.tip_key(), "ects")
+        # The earlier verdict was already said and pacing keeps it quiet.
+        self.assertEqual(self.tip_key(), "target_reachable")
+        self.assertFalse(self.tip_key().startswith("verdict_"))
 
-        # With a second semester the scale tab celebrates the CGPA, while the
-        # Target GPA tab keeps talking about the live plan.
+        # With a second semester the scale tab roasts or compliments the
+        # CGPA, while the Target GPA tab keeps talking about the live plan.
         app._new_semester()
         self.add_grade("Physics", "AA", "10")
+        self.reset_tip_pacing()
         app.scale_tab_button.invoke()
-        self.assertEqual(self.tip_key(), "cgpa")
+        self.assertEqual(self.tip_key(), "verdict_good")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        self.assert_verdict("CGPA", 3.00)
         app.target_tab_button.invoke()
-        self.assertEqual(self.tip_key(), "target_reachable")
+        # Already said in the same session; do not repeat it automatically.
+        self.assertNotEqual(self.tip_key(), "target_reachable")
 
     # -- theme, clicking and voice -----------------------------------------
 
@@ -5216,7 +5471,8 @@ class AssistantTests(unittest.TestCase):
         check(DARK_THEME, DARK_THEME.accent_text)
 
         # The bold "Tip:" prefix follows the theme too.
-        app._update_assistant("ects")
+        self.reset_tip_pacing()
+        app._update_assistant("edit_hint")
         first = canvas.find_withtag("assistant-text")[0]
         self.assertEqual(canvas.itemcget(first, "text"), "Tip:")
         self.assertEqual(
@@ -5224,7 +5480,7 @@ class AssistantTests(unittest.TestCase):
             DARK_THEME.accent_text.upper(),
         )
         app.theme_light_button.invoke()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertEqual(self.tip_key(), "edit_hint")
         first = canvas.find_withtag("assistant-text")[0]
         self.assertEqual(
             str(canvas.itemcget(first, "fill")).upper(),
@@ -5244,30 +5500,53 @@ class AssistantTests(unittest.TestCase):
             self.assertTrue(app.assistant_canvas.find_withtag("assistant-text"))
         self.assertEqual(
             seen,
-            ["ects", "edit_hint", "cgpa", "greeting", "ects"],
+            ["ects", "edit_hint", "cgpa", "verdict_empty", "ects"],
         )
+        self.assertNotIn("greeting", seen)
 
         # After a reaction tip, clicking starts the tour from the first tip
-        # and the next real change returns to the contextual tip.
+        # and a later contextual request can show the live verdict.
         self.add_grade("Calculus", "BA", "4")
         self.assertEqual(self.tip_key(), "first_subject")
         app._on_assistant_clicked()
         self.assertEqual(self.tip_key(), "ects")
+        self.reset_tip_pacing()
         app._update_assistant()
-        self.assertEqual(self.tip_key(), "ects")
+        self.assertEqual(self.tip_key(), "verdict_elite")
+        self.assert_verdict("GPA", 3.50)
         self.assertIsNone(app._assistant_override)
 
+        # The tour ends on a live roast or compliment.
+        app._on_assistant_clicked()
+        self.assertEqual(self.tip_key(), "ects")
+        for expected in ("edit_hint", "cgpa"):
+            self.assertEqual(app._on_assistant_clicked(), "break")
+            self.assertEqual(self.tip_key(), expected)
+        self.assertEqual(app._on_assistant_clicked(), "break")
+        self.assertEqual(self.tip_key(), "verdict_elite")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        self.assert_verdict("GPA", 3.50)
+        self.assertEqual(app._assistant_override, "verdict_elite")
+        self.assertEqual(app._on_assistant_clicked(), "break")
+        self.assertEqual(self.tip_key(), "ects")
+
     def test_voice_clip_hook_uses_tip_keys(self) -> None:
-        paths = {key: assistant_voice_path(key) for key in ASSISTANT_TIPS}
-        self.assertEqual(len(set(paths.values())), len(ASSISTANT_TIPS))
-        for key, path in paths.items():
-            self.assertEqual(os.path.basename(path), f"{key}.wav")
-            self.assertEqual(
-                os.path.basename(os.path.dirname(path)), "voice"
-            )
-            self.assertEqual(
-                os.path.basename(os.path.dirname(os.path.dirname(path))), "assets"
-            )
+        for asian, folder in ((False, "voice"), (True, "voice_asian")):
+            paths = {
+                key: assistant_voice_path(key, asian=asian)
+                for key in ASSISTANT_TIPS
+            }
+            self.assertEqual(len(set(paths.values())), len(ASSISTANT_TIPS))
+            for key, path in paths.items():
+                with self.subTest(asian=asian, key=key):
+                    self.assertEqual(os.path.basename(path), f"{key}.wav")
+                    self.assertEqual(
+                        os.path.basename(os.path.dirname(path)), folder
+                    )
+                    self.assertEqual(
+                        os.path.basename(os.path.dirname(os.path.dirname(path))),
+                        "assets",
+                    )
 
         with tempfile.TemporaryDirectory() as folder:
             wav = os.path.join(folder, "ects.wav")
@@ -5280,15 +5559,21 @@ class AssistantTests(unittest.TestCase):
                 SND_NODEFAULT=4,
                 SND_PURGE=8,
             )
+            voice_path = Mock(return_value=wav)
             with patch("gpa_calculator.sys.platform", "win32"), patch.dict(
                 sys.modules, {"winsound": fake}
             ), patch(
-                "gpa_calculator.assistant_voice_path", return_value=wav
+                "gpa_calculator.assistant_voice_path", voice_path
             ), patch.object(
                 self.app, "_animations_enabled", return_value=True
             ):
                 self.app._session_path = "session.json"
+                self.app._startup_sound_played = True
                 self.app._play_assistant_voice("ects")
+                voice_path.assert_called_with("ects", asian=False)
+                self.app._asian_mode = True
+                self.app._play_assistant_voice("ects")
+                voice_path.assert_called_with("ects", asian=True)
             fake.PlaySound.assert_any_call(None, 8)  # stop the previous clip
             fake.PlaySound.assert_any_call(wav, 1 | 2 | 4)
 
@@ -5320,7 +5605,9 @@ class AssistantTests(unittest.TestCase):
                 fake.PlaySound.assert_not_called()
                 self.assertEqual(app._assistant_voice_pending, "ects")
 
-                # Once mapped and visible, the pending clip plays.
+                # Once mapped and visible, the pending clip plays (isolate
+                # this from the launch chime, which has its own test).
+                app._startup_sound_played = True
                 with patch.object(app, "_animations_enabled", return_value=True):
                     app._on_window_mapped()
                 fake.PlaySound.assert_any_call(wav, 1 | 2 | 4)
@@ -5335,7 +5622,7 @@ class AssistantTests(unittest.TestCase):
                     app._play_assistant_voice("greeting")
                 fake.PlaySound.assert_not_called()
 
-    def test_voice_plays_only_when_the_tip_key_changes(self) -> None:
+    def test_automatic_voice_never_repeats_but_clicking_does(self) -> None:
         app = self.app
         app._session_path = "session.json"
         spoken: list[str] = []
@@ -5343,15 +5630,24 @@ class AssistantTests(unittest.TestCase):
             app, "_play_assistant_voice", side_effect=spoken.append
         ):
             app._update_assistant("ects")
-            app._update_assistant("ects")  # same tip again: silent
+            app._update_assistant("ects")  # already said: fresh fallback
             app._draw_assistant()  # a repaint is silent too
             app._update_assistant("copied")
-            app._update_assistant()  # no courses: contextual greeting
-            app._update_assistant("copied")
-            app._on_assistant_clicked()  # starts the tour at "ects"
-        self.assertEqual(
-            spoken, ["ects", "copied", "greeting", "copied", "ects"]
-        )
+            app._update_assistant()  # fresh contextual/fallback tip
+            app._update_assistant("copied")  # no fresh tip left: silent
+            self.assertEqual(len(spoken), len(set(spoken)))
+            # Clicking Mr. Papers on purpose may repeat a tip and its voice.
+            app._on_assistant_clicked()
+            first_click = app._assistant_tip.key
+            self.assertEqual(spoken[-1], first_click)
+        clicked: list[str] = []
+        with patch.object(
+            app, "_play_assistant_voice", side_effect=clicked.append
+        ):
+            for _ in range(len(ASSISTANT_TOUR) + 1):
+                app._on_assistant_clicked()
+        self.assertIn(first_click, clicked)
+        self.assertEqual(len(clicked), len(ASSISTANT_TOUR) + 1)
 
     def test_first_greeting_queues_its_clip_until_the_window_maps(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -5370,16 +5666,23 @@ class AssistantTests(unittest.TestCase):
             ), patch("gpa_calculator.assistant_voice_path", return_value=wav), patch.object(
                 GpaCalculatorApp, "_animations_enabled", return_value=False
             ):
-                # Start as if the window were not on screen yet.
+                # Mr. Papers starts hidden, so nothing is drawn or spoken yet.
                 app = GpaCalculatorApp(
                     session_path=os.path.join(folder, "session.json")
                 )
                 try:
-                    # The first paint asked for the greeting clip; the hidden
-                    # window remembers it instead of playing it.
+                    self.assertFalse(app._assistant_enabled)
+                    self.assertIsNone(app._assistant_spoken_key)
+                    self.assertIsNone(app._assistant_voice_pending)
+                    fake.PlaySound.assert_not_called()
+                    # Showing him while the app is still hidden asks for the
+                    # greeting clip; the hidden window remembers it instead
+                    # of playing it.
+                    app.set_assistant_enabled(True, save=False)
                     self.assertEqual(app._assistant_spoken_key, "greeting")
                     self.assertEqual(app._assistant_voice_pending, "greeting")
                     fake.PlaySound.assert_not_called()
+                    app._startup_sound_played = True
                     with patch.object(
                         app, "_animations_enabled", return_value=True
                     ):
@@ -5400,9 +5703,465 @@ class AssistantTests(unittest.TestCase):
                 self.assertEqual(app._assistant_tip.key, "welcome_done")
                 self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_WAVE)
                 self.assertIn("first subject", app._assistant_tip.text)
-                self.assertIn(ASSISTANT_NAME, app._assistant_tip.text)
+                self.assertIn("Mister Papers", app._assistant_tip.text)
             finally:
                 app.destroy()
+
+    def test_returning_user_hears_welcome_back_on_every_open(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            session = os.path.join(folder, "session.json")
+            first = GpaCalculatorApp(session_path=session)
+            try:
+                first.withdraw()
+                self.assertTrue(first._welcome_visible)
+                self.assertEqual(first._assistant_tip.key, "greeting")
+                self.assertIsNone(first._assistant_voice_pending)
+                first._finish_welcome()
+                first.set_assistant_enabled(True)
+            finally:
+                first.destroy()
+
+            wav = os.path.join(folder, "welcome_back.wav")
+            with open(wav, "wb") as handle:
+                handle.write(b"RIFF")
+            missing_chime = os.path.join(folder, "missing_startup.wav")
+            for launch in (1, 2):
+                fake = types.SimpleNamespace(
+                    PlaySound=Mock(),
+                    SND_FILENAME=1,
+                    SND_ASYNC=2,
+                    SND_NODEFAULT=4,
+                    SND_PURGE=8,
+                )
+                voice_path = Mock(return_value=wav)
+                with patch("gpa_calculator.sys.platform", "win32"), patch.dict(
+                    sys.modules, {"winsound": fake}
+                ), patch(
+                    "gpa_calculator.assistant_voice_path", voice_path
+                ), patch(
+                    "gpa_calculator.startup_sound_path", return_value=missing_chime
+                ), patch.object(
+                    GpaCalculatorApp, "_animations_enabled", return_value=True
+                ):
+                    app = GpaCalculatorApp(session_path=session)
+                    try:
+                        app.withdraw()
+                        with self.subTest(launch=launch):
+                            self.assertTrue(app._assistant_enabled)
+                            self.assertEqual(app._assistant_tip.key, "welcome_back")
+                            self.assertEqual(app._assistant_override, "welcome_back")
+                            self.assertEqual(
+                                app._assistant_tip.pose, ASSISTANT_POSE_WAVE
+                            )
+                            self.assertEqual(
+                                app._assistant_tip.text,
+                                ASSISTANT_TIPS["welcome_back"].text,
+                            )
+                            self.assertEqual(
+                                app._assistant_voice_pending, "welcome_back"
+                            )
+                            voice_path.assert_any_call(
+                                "welcome_back", asian=False
+                            )
+                            # Nothing plays before the window is visible.
+                            fake.PlaySound.assert_not_called()
+                            app._on_window_mapped()
+                            fake.PlaySound.assert_any_call(wav, 1 | 2 | 4)
+                            self.assertIsNone(app._assistant_voice_pending)
+                    finally:
+                        app.destroy()
+
+    def test_welcome_back_uses_the_asian_voice_and_chinese_bubble(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            session = os.path.join(folder, "session.json")
+            with open(session, "w", encoding="utf-8") as handle:
+                json.dump(
+                    {
+                        "version": 2,
+                        "onboarded": True,
+                        "assistant_enabled": True,
+                        "asian_mode": True,
+                        "courses": [],
+                    },
+                    handle,
+                )
+            wav = os.path.join(folder, "welcome_back.wav")
+            with open(wav, "wb") as handle:
+                handle.write(b"RIFF")
+            missing_chime = os.path.join(folder, "missing_startup.wav")
+            fake = types.SimpleNamespace(
+                PlaySound=Mock(),
+                SND_FILENAME=1,
+                SND_ASYNC=2,
+                SND_NODEFAULT=4,
+                SND_PURGE=8,
+            )
+            voice_path = Mock(return_value=wav)
+            with patch("gpa_calculator.sys.platform", "win32"), patch.dict(
+                sys.modules, {"winsound": fake}
+            ), patch("gpa_calculator.assistant_voice_path", voice_path), patch(
+                "gpa_calculator.startup_sound_path", return_value=missing_chime
+            ), patch.object(
+                GpaCalculatorApp, "_animations_enabled", return_value=True
+            ):
+                app = GpaCalculatorApp(session_path=session)
+                try:
+                    app.withdraw()
+                    self.assertEqual(app._assistant_tip.key, "welcome_back")
+                    self.assertEqual(
+                        app._assistant_tip.text, ASSISTANT_TIPS_ZH["welcome_back"]
+                    )
+                    self.assertEqual(app._assistant_voice_pending, "welcome_back")
+                    voice_path.assert_any_call("welcome_back", asian=True)
+                    app._on_window_mapped()
+                    fake.PlaySound.assert_any_call(wav, 1 | 2 | 4)
+                finally:
+                    app.destroy()
+
+    # -- optional toggle, roasts and compliments ----------------------------
+
+    def test_assistant_toggle_hides_him_and_restores_him(self) -> None:
+        app = self.app
+        window = app._assistant_window
+        self.assertTrue(app._assistant_enabled)
+        self.assertEqual(app.assistant_frame.winfo_manager(), "pack")
+        self.assertIs(app.assistant_frame.master, window)
+        self.assertEqual(
+            app.assistant_toggle_button.cget("text"), "Hide Mr. Papers"
+        )
+        self.assertIn("Hide Mr. Papers", app._assistant_toggle_tooltip.text)
+
+        app.assistant_toggle_button.invoke()
+        self.assertFalse(app._assistant_enabled)
+        self.assertEqual(window.state(), "withdrawn")
+        self.assertEqual(
+            app.assistant_toggle_button.cget("text"), "Show Mr. Papers"
+        )
+        self.assertIn(
+            "Bring Mr. Papers back", app._assistant_toggle_tooltip.text
+        )
+        # The course card keeps its three rows and the table never shrinks.
+        slaves = [
+            str(widget) for widget in app.course_tree.master.master.pack_slaves()
+        ]
+        self.assertEqual(len(slaves), 3)
+        self.assertIn(str(app.course_table_frame), slaves)
+        self.assertEqual(app.clear_button.winfo_manager(), "pack")
+
+        # While hidden he neither redraws nor speaks.
+        with patch.object(app, "_draw_assistant") as draw, patch.object(
+            app, "_play_assistant_voice"
+        ) as voice:
+            app._update_assistant("ects")
+            self.assertEqual(self.tip_key(), "ects")
+            draw.assert_not_called()
+            voice.assert_not_called()
+        self.assertEqual(window.state(), "withdrawn")
+
+        # Showing him again brings his own window back.
+        app.deiconify()
+        try:
+            app.update()
+            self.assertEqual(app._toggle_assistant(), "break")
+            self.assertTrue(app._assistant_enabled)
+            self.assertEqual(window.state(), "normal")
+            self.assertTrue(window.winfo_ismapped())
+            self.assertEqual(app.assistant_frame.winfo_manager(), "pack")
+            self.assertEqual(
+                app.assistant_toggle_button.cget("text"), "Hide Mr. Papers"
+            )
+            slaves = [
+                str(widget)
+                for widget in app.course_tree.master.master.pack_slaves()
+            ]
+            self.assertEqual(len(slaves), 3)  # title row, actions, table
+            self.assertEqual(slaves[-1], str(app.course_table_frame))
+            self.assertEqual(self.tip_key(), "greeting")
+            self.assertTrue(app.assistant_canvas.find_withtag("assistant-text"))
+        finally:
+            app.withdraw()
+
+    def test_hiding_assistant_leaves_the_course_table_size_unchanged(self) -> None:
+        app = self.app
+        app.withdraw()
+        app.deiconify()
+        try:
+            app.geometry("1240x880")
+            app.update()
+            window = app._assistant_window
+            self.assertEqual(window.state(), "normal")
+            visible = app.course_table_frame.winfo_height()
+            app.assistant_toggle_button.invoke()
+            app.update()
+            self.assertEqual(window.state(), "withdrawn")
+            hidden = app.course_table_frame.winfo_height()
+            self.assertEqual(hidden, visible)
+            app.assistant_toggle_button.invoke()
+            app.update()
+            self.assertEqual(window.state(), "normal")
+            self.assertEqual(app.course_table_frame.winfo_height(), visible)
+        finally:
+            app.withdraw()
+
+    def test_assistant_toggle_is_saved_and_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            session = os.path.join(folder, "session.json")
+            first = GpaCalculatorApp(session_path=session)
+            try:
+                first.withdraw()
+                # v3.14: Mr. Papers is hidden by default on a fresh session.
+                self.assertFalse(first._assistant_enabled)
+                self.assertEqual(first._assistant_window.state(), "withdrawn")
+                self.assertEqual(
+                    first.assistant_toggle_button.cget("text"),
+                    "Show Mr. Papers",
+                )
+                self.assertIsNone(first._assistant_spoken_key)
+                first.assistant_toggle_button.invoke()
+                self.assertTrue(first._assistant_enabled)
+                saved = load_session(session)
+                self.assertIs(saved["assistant_enabled"], True)
+            finally:
+                first.destroy()
+
+            second = GpaCalculatorApp(session_path=session)
+            try:
+                second.withdraw()
+                self.assertTrue(second._assistant_enabled)
+                self.assertEqual(
+                    second.assistant_toggle_button.cget("text"),
+                    "Hide Mr. Papers",
+                )
+                second.deiconify()
+                second.update()
+                self.assertEqual(second._assistant_window.state(), "normal")
+                self.assertTrue(second._assistant_window.winfo_ismapped())
+                second.assistant_toggle_button.invoke()
+                self.assertFalse(second._assistant_enabled)
+                saved = load_session(session)
+                self.assertIs(saved["assistant_enabled"], False)
+            finally:
+                second.destroy()
+
+            # Older sessions without the key also start with him hidden.
+            with open(session, "w", encoding="utf-8") as handle:
+                json.dump({"version": 2, "onboarded": True, "courses": []}, handle)
+            third = GpaCalculatorApp(session_path=session)
+            try:
+                third.withdraw()
+                self.assertFalse(third._assistant_enabled)
+                self.assertEqual(third._assistant_window.state(), "withdrawn")
+                third.assistant_toggle_button.invoke()
+                self.assertTrue(third._assistant_enabled)
+                third.deiconify()
+                third.update()
+                self.assertEqual(third._assistant_window.state(), "normal")
+                self.assertEqual(third.assistant_frame.winfo_manager(), "pack")
+            finally:
+                third.destroy()
+
+    def test_verdict_helpers_cover_bands_and_recorded_line(self) -> None:
+        bands = (
+            (4.00, "elite", True),
+            (3.50, "elite", True),
+            (3.49, "good", True),
+            (3.00, "good", True),
+            (2.99, "mid", False),
+            (2.50, "mid", False),
+            (2.49, "warn", False),
+            (2.00, "warn", False),
+            (1.99, "danger", False),
+            (0.00, "danger", False),
+        )
+        for value, band, compliment in bands:
+            with self.subTest(value=value):
+                self.assertEqual(assistant_verdict_band(value), band)
+                self.assertEqual(
+                    assistant_verdict_is_compliment(band), compliment
+                )
+
+        key, pose, text = assistant_verdict(3.75, "GPA", 0)
+        self.assertEqual(key, "verdict_elite")
+        self.assertEqual(pose, ASSISTANT_POSE_THUMBS)
+        self.assertEqual(text, ASSISTANT_VERDICT_TEMPLATES["elite"][0])
+        key_again, _, text_again = assistant_verdict(3.75, "GPA", 3)
+        self.assertEqual(key_again, "verdict_elite")
+        self.assertEqual(text_again, text)  # same recorded line every time
+        _, _, next_text = assistant_verdict(3.75, "GPA", 1)
+        self.assertEqual(next_text, text)  # only one recorded line per band
+
+        for band, value in (
+            ("elite", 3.75),
+            ("good", 3.25),
+            ("mid", 2.75),
+            ("warn", 2.25),
+            ("danger", 1.25),
+        ):
+            # Each band has a single line, matching its recorded voice clip.
+            self.assertEqual(len(ASSISTANT_VERDICT_TEMPLATES[band]), 1)
+            for step in range(3):
+                key, pose, text = assistant_verdict(value, "CGPA", step)
+                self.assertEqual(key, f"verdict_{band}")
+                self.assertEqual(
+                    pose,
+                    ASSISTANT_POSE_THUMBS
+                    if assistant_verdict_is_compliment(band)
+                    else ASSISTANT_POSE_SMUG,
+                )
+                self.assertEqual(text, ASSISTANT_VERDICT_TEMPLATES[band][0])
+                self.assertNotIn("{metric}", text)
+                self.assertNotIn("{value}", text)
+
+    def test_live_verdict_roasts_and_compliments_every_band(self) -> None:
+        app = self.app
+        self.add_grade("Calculus", "AA", "4")
+        self.assertEqual(self.tip_key(), "first_subject")
+
+        self.reset_tip_pacing()
+        self.add_grade("Lab", "FF", "8")  # 16 / 12 = 1.33
+        # Input reactions do not auto-comment the GPA.
+        self.assertEqual(self.tip_key(), "added")
+
+        def show_live_verdict() -> None:
+            for _ in range(len(ASSISTANT_TOUR) + 1):
+                app._on_assistant_clicked()
+                if app._assistant_tip.key.startswith("verdict_"):
+                    return
+            self.fail("clicking did not reach the live verdict")
+
+        show_live_verdict()
+        self.assertEqual(self.tip_key(), "verdict_danger")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_SMUG)
+        self.assert_verdict("GPA", 1.33)
+
+        def set_lab(grade: str, expected_key: str, expected: float) -> None:
+            app.course_tree.selection_set("1")
+            app._start_edit()
+            app.grade_var.set(grade)
+            app._add_course()
+            show_live_verdict()
+            self.assertEqual(self.tip_key(), expected_key)
+            self.assert_verdict("GPA", expected)
+            if expected_key in ("verdict_elite", "verdict_good"):
+                self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+            else:
+                self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_SMUG)
+
+        set_lab("AA", "verdict_elite", 4.00)
+        set_lab("BB", "verdict_good", 3.33)
+        set_lab("CC", "verdict_mid", 2.67)
+        set_lab("DD", "verdict_warn", 2.00)
+        set_lab("FF", "verdict_danger", 1.33)
+
+        # A 0-ECTS subject still gets its own warning instead of a verdict.
+        app.course_tree.selection_set("1")
+        app._start_edit()
+        app.credits_var.set("0")
+        app._add_course()
+        self.assertEqual(self.tip_key(), "zero_ects")
+
+    def test_cgpa_verdict_is_used_once_several_semesters_exist(self) -> None:
+        app = self.app
+        self.add_grade("Calculus", "AA", "4")
+        self.assertEqual(app._new_semester(), "break")
+        self.add_grade("Physics", "BB", "4")
+        # "first_subject" was already said before the new semester.
+        self.assertNotEqual(self.tip_key(), "first_subject")
+        self.reset_tip_pacing()
+        self.add_grade("Lab", "CC", "4")
+        self.assertEqual(self.tip_key(), "added")
+        self.assertFalse(self.tip_key().startswith("verdict_"))
+        # A fresh contextual update may use the live CGPA verdict once.
+        self.reset_tip_pacing()
+        app._update_assistant()
+        # (4*4 + 3*4 + 2*4) / 12 = 3.00 -> good, shown as CGPA not GPA.
+        self.assertEqual(self.tip_key(), "verdict_good")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        expected = [
+            template.format(metric="CGPA", value="3.00")
+            for template in ASSISTANT_VERDICT_TEMPLATES["good"]
+        ]
+        self.assertIn(app._assistant_tip.text, expected)
+        # The same automatic context never repeats that verdict.
+        app._update_assistant()
+        self.assertEqual(self.tip_key(), "verdict_good")
+
+    def test_verdict_templates_fit_the_bubble_and_smug_pose_draws(self) -> None:
+        app = self.app
+        canvas = app.assistant_canvas
+        for band, templates in ASSISTANT_VERDICT_TEMPLATES.items():
+            pose = (
+                ASSISTANT_POSE_THUMBS
+                if assistant_verdict_is_compliment(band)
+                else ASSISTANT_POSE_SMUG
+            )
+            for template in templates:
+                for metric, value in (("GPA", "0.00"), ("CGPA", "4.00")):
+                    text = template.format(metric=metric, value=value)
+                    app._set_assistant_tip(
+                        AssistantTip(f"verdict_{band}", pose, text)
+                    )
+                    wrap_width = (
+                        app.px(ASSISTANT_WINDOW_WIDTH)
+                        - 2 * app.px(6)
+                        - 2 * app.px(12)
+                    )
+                    lines = app._wrap_assistant_text(text, wrap_width)
+                    self.assertLessEqual(len(lines), 3)
+                    bbox = canvas.bbox("all")
+                    self.assertIsNotNone(bbox)
+                    assert bbox is not None
+                    self.assertGreaterEqual(bbox[0], 0)
+                    self.assertGreaterEqual(bbox[1], 0)
+                    self.assertLessEqual(bbox[2], app.px(ASSISTANT_WINDOW_WIDTH))
+                    self.assertLessEqual(
+                        bbox[3], app.px(ASSISTANT_CANVAS_HEIGHT)
+                    )
+                    bubble = canvas.bbox("assistant-bubble")
+                    mascot = canvas.bbox("assistant-mascot")
+                    assert bubble is not None and mascot is not None
+                    self.assertLessEqual(bubble[3], mascot[1])
+                    fills = self.canvas_fills("assistant-mascot")
+                    self.assertIn(LIGHT_THEME.accent.upper(), fills)
+                    if pose == ASSISTANT_POSE_SMUG:
+                        self.assertIn(LIGHT_THEME.result_bar.upper(), fills)
+
+    def test_import_into_empty_and_replacing_do_not_auto_comment_gpa(self) -> None:
+        app = self.app
+        with tempfile.TemporaryDirectory() as folder:
+            first_path = os.path.join(folder, "first.csv")
+            with open(first_path, "w", encoding="utf-8-sig", newline="") as handle:
+                handle.write(
+                    courses_to_csv(
+                        [create_course_from_grade("Calculus", "AA", "4")]
+                    )
+                )
+            with patch(
+                "gpa_calculator.filedialog.askopenfilename",
+                return_value=first_path,
+            ):
+                app._import_csv()
+            self.assertEqual(self.tip_key(), "imported")
+            self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+
+            second_path = os.path.join(folder, "second.csv")
+            with open(second_path, "w", encoding="utf-8-sig", newline="") as handle:
+                handle.write(
+                    courses_to_csv(
+                        [create_course_from_grade("Physics", "FF", "4")]
+                    )
+                )
+            with patch(
+                "gpa_calculator.filedialog.askopenfilename",
+                return_value=second_path,
+            ), patch("gpa_calculator.messagebox.askyesno", return_value=True):
+                app._import_csv()
+            # "imported" was already said; the replacement stays quiet and
+            # never gets an automatic GPA verdict.
+            self.assertEqual(self.tip_key(), "imported")
+            self.assertFalse(self.tip_key().startswith("verdict_"))
+            self.assertEqual(len(app.courses), 1)
+            self.assertEqual(app._assistant_tip.key, self.tip_key())
 
     # -- the hidden spot ----------------------------------------------------
 
@@ -5414,12 +6173,8 @@ class AssistantTests(unittest.TestCase):
         x0, y0, x1, y1 = ASSISTANT_PRIVATE_SPOT
         return ox + (x0 + x1) / 2.0 * k, oy + (y0 + y1) / 2.0 * k
 
-    def test_private_spot_pokes_warn_then_schedule_close(self) -> None:
+    def test_non_private_clicks_do_not_trigger_ouch(self) -> None:
         app = self.app
-        cx, cy = self.private_spot_center()
-
-        # Clicks on the rest of the mascot or on the bubble stay harmless
-        # and just cycle the general tips.
         geometry = app._assistant_geometry
         assert geometry is not None
         ox, oy, k = geometry
@@ -5430,106 +6185,227 @@ class AssistantTests(unittest.TestCase):
         ):
             app._on_assistant_clicked(types.SimpleNamespace(x=x, y=y))
             self.assertNotIn(self.tip_key(), ASSISTANT_PRIVATE_KEYS)
-            self.assertIsNone(app._assistant_close_job)
+            self.assertNotIn("OUCH", app._assistant_tip.text)
         self.assertEqual(app._assistant_private_step, 0)
 
-        # Every poke on the spot moves one step down the warning list.
+    def test_private_spot_pokes_say_ouch_and_dare_again(self) -> None:
+        app = self.app
+        cx, cy = self.private_spot_center()
+        # Every OUCH line dares the user to do it again instead of warning.
+        for key in ASSISTANT_PRIVATE_KEYS:
+            text = ASSISTANT_TIPS[key].text
+            self.assertIn("OUCH", text)
+            lowered = text.lower()
+            self.assertTrue(
+                "again" in lowered or "dare" in lowered,
+                text,
+            )
+            self.assertNotIn("warning", lowered)
+            self.assertNotIn("clos", lowered)
+
         poke = types.SimpleNamespace(x=cx, y=cy)
         spoken: list[str] = []
         with patch.object(
             app, "_play_assistant_voice", side_effect=spoken.append
-        ):
-            for index, key in enumerate(ASSISTANT_PRIVATE_KEYS):
+        ), patch.object(app, "after", return_value="close-job"):
+            for key in ASSISTANT_PRIVATE_KEYS:
                 self.assertEqual(app._on_assistant_clicked(poke), "break")
                 self.assertEqual(self.tip_key(), key)
                 self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_CROSS)
                 self.assertEqual(app._assistant_override, key)
+                self.assertIn("OUCH", app._assistant_tip.text)
                 self.assertTrue(
                     app.assistant_canvas.find_withtag("assistant-text")
                 )
-                if index < len(ASSISTANT_PRIVATE_KEYS) - 1:
-                    self.assertIsNone(app._assistant_close_job)
-                else:
-                    self.assertIsNotNone(app._assistant_close_job)
         self.assertEqual(spoken, list(ASSISTANT_PRIVATE_KEYS))
+        self.assertEqual(app._assistant_close_job, "close-job")
+        self.assertGreater(
+            assistant_voice_duration_ms("warning_3", asian=False), 2500
+        )
+        self.assertGreater(
+            assistant_voice_duration_ms("warning_3", asian=True), 2500
+        )
+        app._assistant_close_job = None
 
-        # Repainting the same warning (a theme switch, say) does not restart
-        # or speed up the countdown.
+    def test_private_spot_closes_after_last_warning(self) -> None:
+        app = self.app
+        cx, cy = self.private_spot_center()
+        poke = types.SimpleNamespace(x=cx, y=cy)
+        with patch.object(app, "after", return_value="close-job") as after_schedule, patch.object(
+            app, "_on_close"
+        ) as on_close:
+            for key in ASSISTANT_PRIVATE_KEYS:
+                self.assertEqual(app._on_assistant_clicked(poke), "break")
+                self.assertEqual(self.tip_key(), key)
+                on_close.assert_not_called()
+            after_schedule.assert_called_once()
+            delay, callback = after_schedule.call_args.args
+            self.assertGreaterEqual(delay, 3000)
+            self.assertEqual(callback, app._close_after_private_spot)
+            self.assertEqual(app._assistant_close_job, "close-job")
+            # Once the last warning clip has finished, the app closes.
+            callback()
+            on_close.assert_called_once()
+            self.assertIsNone(app._assistant_close_job)
+
+    def test_poke_during_close_countdown_closes_at_once(self) -> None:
+        app = self.app
+        cx, cy = self.private_spot_center()
+        poke = types.SimpleNamespace(x=cx, y=cy)
+        with patch.object(app, "after", return_value="close-job"), patch.object(
+            app, "_on_close"
+        ) as on_close:
+            for _ in range(len(ASSISTANT_PRIVATE_KEYS)):
+                app._on_assistant_clicked(poke)
+            on_close.assert_not_called()
+            self.assertEqual(app._assistant_close_job, "close-job")
+            self.assertEqual(app._on_assistant_clicked(poke), "break")
+            on_close.assert_called_once()
+            self.assertIsNone(app._assistant_close_job)
+
+    def test_repainting_keeps_the_ouch_line_and_step(self) -> None:
+        app = self.app
+        cx, cy = self.private_spot_center()
+        poke = types.SimpleNamespace(x=cx, y=cy)
+        with patch.object(app, "after", return_value="close-job"):
+            for _ in range(len(ASSISTANT_PRIVATE_KEYS)):
+                app._on_assistant_clicked(poke)
+        self.assertEqual(self.tip_key(), ASSISTANT_PRIVATE_KEYS[-1])
+        self.assertEqual(app._assistant_private_step, len(ASSISTANT_PRIVATE_KEYS))
         app._draw_assistant()
         self.assertEqual(self.tip_key(), ASSISTANT_PRIVATE_KEYS[-1])
         self.assertEqual(app._assistant_private_step, len(ASSISTANT_PRIVATE_KEYS))
+        app._assistant_close_job = None
 
-    def test_another_poke_during_goodbye_closes_immediately(self) -> None:
+    def test_friendly_lines_match_the_recorded_script(self) -> None:
+        self.assertIn("Yooooo", ASSISTANT_TIPS["greeting"].text)
+        self.assertIn("Welcome back", ASSISTANT_TIPS["welcome_back"].text)
+        self.assertIn("Yooooo", ASSISTANT_TIPS["welcome_done"].text)
+        self.assertIn("Yooooo", ASSISTANT_TIPS["target_achieved"].text)
+        elite = " ".join(ASSISTANT_VERDICT_TEMPLATES["elite"])
+        self.assertIn("I bet you cheated so much to get this", elite)
+        self.assertIn("Legendary... or rigged.", elite)
+        self.assertNotIn("DAAYM", elite)
+        warn = " ".join(ASSISTANT_VERDICT_TEMPLATES["warn"]).lower()
+        self.assertIn("have to laugh on this", warn)
+        danger = " ".join(ASSISTANT_VERDICT_TEMPLATES["danger"]).lower()
+        self.assertIn("dont think you are even trying", danger)
+        # All the rewritten lines stay short enough for the bubble (3 lines).
+        wrap_width = (
+            self.app.px(ASSISTANT_WINDOW_WIDTH)
+            - 2 * self.app.px(6)
+            - 2 * self.app.px(12)
+        )
+        for key, tip in ASSISTANT_TIPS.items():
+            with self.subTest(key=key):
+                lines = self.app._wrap_assistant_text(tip.text, wrap_width)
+                self.assertLessEqual(len(lines), 3)
+
+    def test_showing_mr_papers_greets_even_after_hiding_him(self) -> None:
         app = self.app
-        cx, cy = self.private_spot_center()
-        poke = types.SimpleNamespace(x=cx, y=cy)
-        with patch.object(app, "_on_close") as on_close:
-            for _ in ASSISTANT_PRIVATE_KEYS:
-                app._on_assistant_clicked(poke)
-            on_close.assert_not_called()
-            self.assertEqual(app._on_assistant_clicked(poke), "break")
-        on_close.assert_called_once_with()
+        app._session_path = "session.json"
+        app._set_assistant_tip(ASSISTANT_TIPS["ects"])
+        app.set_assistant_enabled(False, save=False)
+        with patch.object(app, "_play_assistant_voice") as voice:
+            app.set_assistant_enabled(True, save=False)
+        self.assertEqual(self.tip_key(), "greeting")
+        self.assertEqual(app._assistant_override, "greeting")
+        voice.assert_called_once_with("greeting")
+        # An empty automatic update keeps the greeting without repeating it;
+        # the next real reaction replaces it with that action's own line.
+        app._update_assistant()
+        self.assertEqual(self.tip_key(), "greeting")
+        self.assertEqual(app._assistant_override, "greeting")
+        self.add_grade("Calculus", "BA", "4")
+        self.assertEqual(self.tip_key(), "first_subject")
+        self.assertEqual(app._assistant_override, "first_subject")
+        self.assertNotIn(self.tip_key(), ("greeting", "ects"))
 
-    def test_last_warning_closes_the_app_after_the_delay(self) -> None:
+    def test_startup_chime_plays_once_and_defers_the_greeting(self) -> None:
         app = self.app
-        cx, cy = self.private_spot_center()
-        poke = types.SimpleNamespace(x=cx, y=cy)
-        missing = os.path.join(tempfile.gettempdir(), "no_such_clip.wav")
-        with patch(
-            "gpa_calculator.ASSISTANT_GOODBYE_DELAY_MS", 80
-        ), patch(
-            "gpa_calculator.assistant_voice_path", return_value=missing
-        ), patch.object(app, "_on_close") as on_close:
-            for _ in ASSISTANT_PRIVATE_KEYS:
-                app._on_assistant_clicked(poke)
-            self.assertIsNotNone(app._assistant_close_job)
-            on_close.assert_not_called()
-            deadline = time.time() + 2.0
-            while time.time() < deadline and not on_close.called:
-                app.update()
-                time.sleep(0.01)
-        on_close.assert_called_once_with()
-        self.assertIsNone(app._assistant_close_job)
-
-    def test_goodbye_delay_follows_the_warning_three_clip(self) -> None:
-        app = self.app
-
-        def write_clip(path: str, frames: int) -> None:
-            with wave.open(path, "wb") as clip:
-                clip.setnchannels(1)
-                clip.setsampwidth(2)
-                clip.setframerate(1000)
-                clip.writeframes(b"\x00\x00" * frames)
-
         with tempfile.TemporaryDirectory() as folder:
-            wav = os.path.join(folder, "warning_3.wav")
-            write_clip(wav, 6000)  # 6 seconds
-            with patch("gpa_calculator.assistant_voice_path", return_value=wav):
-                self.assertEqual(app._assistant_voice_duration_ms("warning_3"), 6000)
-                self.assertEqual(app._goodbye_delay_ms(), 6000 + 500)
-
-            with patch(
-                "gpa_calculator.assistant_voice_path",
-                return_value=os.path.join(folder, "missing.wav"),
+            chime = os.path.join(folder, "startup.wav")
+            greeting = os.path.join(folder, "greeting.wav")
+            for path in (chime, greeting):
+                with open(path, "wb") as handle:
+                    handle.write(b"RIFF")
+            fake = types.SimpleNamespace(
+                PlaySound=Mock(),
+                SND_FILENAME=1,
+                SND_ASYNC=2,
+                SND_NODEFAULT=4,
+                SND_PURGE=8,
+            )
+            with patch("gpa_calculator.sys.platform", "win32"), patch.dict(
+                sys.modules, {"winsound": fake}
+            ), patch(
+                "gpa_calculator.startup_sound_path", return_value=chime
+            ), patch(
+                "gpa_calculator.assistant_voice_path", return_value=greeting
+            ), patch.object(
+                app, "_animations_enabled", return_value=True
             ):
-                self.assertIsNone(app._assistant_voice_duration_ms("warning_3"))
-                self.assertEqual(
-                    app._goodbye_delay_ms(), ASSISTANT_GOODBYE_DELAY_MS
-                )
+                # Scripts and tests without a session path stay silent.
+                app._on_window_mapped()
+                fake.PlaySound.assert_not_called()
+                self.assertFalse(app._startup_sound_played)
 
-            # A very short clip still leaves time to read the bubble.
-            write_clip(wav, 300)
-            with patch("gpa_calculator.assistant_voice_path", return_value=wav):
-                self.assertEqual(app._goodbye_delay_ms(), 2500)
+                app._session_path = "session.json"
+                app._assistant_enabled = True
+                app._assistant_voice_pending = "greeting"
+                app._on_window_mapped()
+                # The chime starts first; the greeting waits its turn.
+                fake.PlaySound.assert_called_once_with(chime, 1 | 2 | 4)
+                self.assertTrue(app._startup_sound_played)
+                self.assertEqual(app._assistant_voice_pending, "greeting")
+                self.assertIsNotNone(app._assistant_voice_job)
 
-            # A corrupt file falls back to the default instead of crashing.
-            with open(wav, "wb") as handle:
-                handle.write(b"not a wave file")
-            with patch("gpa_calculator.assistant_voice_path", return_value=wav):
-                self.assertIsNone(app._assistant_voice_duration_ms("warning_3"))
-                self.assertEqual(
-                    app._goodbye_delay_ms(), ASSISTANT_GOODBYE_DELAY_MS
-                )
+                # Mapping again does not replay the chime or reschedule.
+                job = app._assistant_voice_job
+                app._on_window_mapped()
+                self.assertEqual(app._assistant_voice_job, job)
+                self.assertEqual(fake.PlaySound.call_count, 1)
+
+                # When the timer fires, the greeting plays and clears pending.
+                app._cancel_pending_assistant_voice_job()
+                app._play_deferred_assistant_voice("greeting")
+                fake.PlaySound.assert_any_call(None, 8)
+                fake.PlaySound.assert_any_call(greeting, 1 | 2 | 4)
+                self.assertIsNone(app._assistant_voice_pending)
+
+    def test_bundled_startup_chime_is_a_playable_wav(self) -> None:
+        import wave
+
+        path = startup_sound_path()
+        self.assertTrue(os.path.exists(path), path)
+        with wave.open(path, "rb") as clip:
+            frames = clip.getnframes()
+            rate = clip.getframerate()
+            self.assertEqual(clip.getnchannels(), 1)
+            self.assertEqual(clip.getsampwidth(), 2)
+            self.assertGreater(rate, 0)
+            self.assertGreaterEqual(frames / rate, 0.5)
+            self.assertLessEqual(frames / rate, 1.5)
+            self.assertEqual(
+                startup_sound_duration_ms(), int(frames * 1000 / rate)
+            )
+
+    def test_bundled_voice_clips_cover_every_key(self) -> None:
+        import wave
+
+        expected = set(ASSISTANT_TIPS) | {ASSISTANT_STRICT_KEY}
+        for asian in (False, True):
+            for key in sorted(expected):
+                with self.subTest(asian=asian, key=key):
+                    path = assistant_voice_path(key, asian=asian)
+                    self.assertTrue(os.path.exists(path), path)
+                    with wave.open(path, "rb") as clip:
+                        frames = clip.getnframes()
+                        rate = clip.getframerate()
+                        self.assertEqual(clip.getnchannels(), 1)
+                        self.assertEqual(clip.getsampwidth(), 2)
+                        self.assertGreater(rate, 0)
+                        self.assertGreater(frames / rate, 1.5)
 
     def test_rounded_rect_points_stay_within_the_rectangle(self) -> None:
         points = rounded_rect_points(10, 20, 110, 80, 12, steps=4)
@@ -5544,6 +6420,1565 @@ class AssistantTests(unittest.TestCase):
         flat = rounded_rect_points(0, 0, 40, 10, 50)
         self.assertTrue(all(-1e-9 <= value <= 40 + 1e-9 for value in flat[0::2]))
         self.assertTrue(all(-1e-9 <= value <= 10 + 1e-9 for value in flat[1::2]))
+
+
+class AsianModeTests(unittest.TestCase):
+    """The Asian Mode joke switch: Mandarin UI and a strict 4.00-only Mr. Papers."""
+
+    def setUp(self) -> None:
+        self._apps: list[GpaCalculatorApp] = []
+        try:
+            self.app = self._make_app()
+        except tk.TclError as exc:  # pragma: no cover - only on display-less systems
+            self.skipTest(f"Tkinter display is unavailable: {exc}")
+
+    def _make_app(self, session_path: str | None = None) -> GpaCalculatorApp:
+        app = GpaCalculatorApp(session_path=session_path)
+        app.withdraw()
+        if not app._assistant_enabled:
+            app.set_assistant_enabled(True, save=False)
+        self._apps.append(app)
+        return app
+
+    def tearDown(self) -> None:
+        for app in getattr(self, "_apps", []):
+            try:
+                app.destroy()
+            except tk.TclError:
+                pass
+
+    def add_grade(
+        self, name: str, grade: str, credits: str, app: GpaCalculatorApp | None = None
+    ) -> None:
+        target = app or self.app
+        if target.mode_var.get() != MODE_GRADE:
+            target.mode_grade_button.invoke()
+        target.name_var.set(name)
+        target.grade_var.set(grade)
+        target.credits_var.set(credits)
+        target._add_course()
+
+    # -- button placement and switching ------------------------------------
+
+    def test_asian_mode_button_sits_at_the_bottom_right(self) -> None:
+        app = self.app
+        self.assertFalse(app._asian_mode)
+        self.assertEqual(app.asian_mode_button.cget("text"), "Asian Mode")
+        self.assertEqual(app.asian_mode_button.winfo_manager(), "pack")
+        self.assertIs(app.asian_mode_button.master, app.assistant_footer)
+        self.assertIs(app.assistant_footer.master, app.assistant_frame)
+        self.assertEqual(str(app.asian_mode_button.pack_info()["side"]), "right")
+        self.assertEqual(str(app.assistant_footer.pack_info()["side"]), "bottom")
+        self.assertIn("Joke mode", app._asian_mode_tooltip.text)
+
+        app.minsize(1, 1)
+        app.deiconify()
+        try:
+            app.geometry("1050x800+40+40")
+            for _ in range(4):
+                app.update_idletasks()
+                app.update()
+            window = app._assistant_window
+            self.assertEqual(window.state(), "normal")
+            self.assertTrue(window.winfo_ismapped())
+            window_right = window.winfo_rootx() + window.winfo_width()
+            window_bottom = window.winfo_rooty() + window.winfo_height()
+            button = app.asian_mode_button
+            self.assertLessEqual(
+                button.winfo_rootx() + button.winfo_width(), window_right + 1
+            )
+            self.assertLessEqual(
+                button.winfo_rooty() + button.winfo_height(), window_bottom + 1
+            )
+            self.assertGreater(
+                button.winfo_rootx(),
+                window.winfo_rootx() + window.winfo_width() // 2,
+            )
+            self.assertGreater(
+                button.winfo_rooty(),
+                window.winfo_rooty() + window.winfo_height() // 2,
+            )
+        finally:
+            app.withdraw()
+
+    def test_switching_to_asian_mode_plays_ringtone_without_voice_clash(self) -> None:
+        app = self.app
+        app._session_path = "session.json"
+        app._assistant_voice_pending = "ects"
+        fake = types.SimpleNamespace(
+            PlaySound=Mock(),
+            SND_FILENAME=1,
+            SND_ASYNC=2,
+            SND_NODEFAULT=4,
+            SND_PURGE=8,
+        )
+        ringtone = asian_mode_sound_path()
+        with patch("gpa_calculator.sys.platform", "win32"), patch.dict(
+            sys.modules, {"winsound": fake}
+        ), patch.object(
+            app, "_animations_enabled", return_value=True
+        ), patch.object(app, "_play_assistant_voice") as voice:
+            app.set_asian_mode(True, save=False)
+            voice.assert_not_called()
+            self.assertIsNone(app._assistant_voice_pending)
+            fake.PlaySound.assert_any_call(None, 8)
+            fake.PlaySound.assert_any_call(ringtone, 1 | 2 | 4)
+            self.assertIsNotNone(app._asian_mode_greeting_job)
+
+            # Switching back to English stops both the ringtone and the
+            # pending greeting, silently.
+            fake.PlaySound.reset_mock()
+            app.set_asian_mode(False, save=False)
+            voice.assert_not_called()
+            self.assertIsNone(app._asian_mode_greeting_job)
+            fake.PlaySound.assert_called_once_with(None, 8)
+
+    def test_switching_to_asian_mode_greets_in_chinese_after_the_ringtone(
+        self,
+    ) -> None:
+        app = self.app
+        app._session_path = "session.json"
+        app._startup_sound_played = True
+        app._update_assistant("ects")
+        scheduled: dict[str, object] = {}
+
+        def fake_after(delay: int, callback: object) -> str:
+            scheduled["delay"] = delay
+            scheduled["callback"] = callback
+            return "asian-greeting-job"
+
+        fake = types.SimpleNamespace(
+            PlaySound=Mock(),
+            SND_FILENAME=1,
+            SND_ASYNC=2,
+            SND_NODEFAULT=4,
+            SND_PURGE=8,
+        )
+        with patch("gpa_calculator.sys.platform", "win32"), patch.dict(
+            sys.modules, {"winsound": fake}
+        ), patch.object(
+            app, "_animations_enabled", return_value=True
+        ), patch.object(app, "after", side_effect=fake_after), patch.object(
+            app, "_play_assistant_voice"
+        ) as voice:
+            app.set_asian_mode(True, save=False)
+            self.assertEqual(app._asian_mode_greeting_job, "asian-greeting-job")
+            self.assertGreaterEqual(
+                scheduled["delay"],
+                asian_mode_sound_duration_ms(),
+            )
+            # The ringtone starts alone; the greeting waits for it to end.
+            voice.assert_not_called()
+            fake.PlaySound.assert_any_call(
+                asian_mode_sound_path(), 1 | 2 | 4
+            )
+            self.assertEqual(
+                app._assistant_tip.text, ASSISTANT_TIPS_ZH["ects"]
+            )
+
+            callback = scheduled["callback"]
+            self.assertTrue(callable(callback))
+            callback()
+            self.assertIsNone(app._asian_mode_greeting_job)
+            self.assertEqual(app._assistant_override, "greeting")
+            self.assertEqual(app._assistant_tip.key, "greeting")
+            self.assertEqual(
+                app._assistant_tip.text, ASSISTANT_TIPS_ZH["greeting"]
+            )
+            voice.assert_called_once_with("greeting")
+
+    def test_asian_switch_greeting_plays_even_if_greeting_was_heard(self) -> None:
+        app = self.app
+        app._asian_mode = True
+        app._assistant_enabled = True
+        app._assistant_tip = ASSISTANT_TIPS["greeting"]
+        app._assistant_spoken_key = "greeting"
+        with patch.object(app, "_play_assistant_voice") as voice:
+            app._greet_in_asian_mode()
+        self.assertEqual(app._assistant_override, "greeting")
+        self.assertEqual(app._assistant_tip.key, "greeting")
+        self.assertEqual(app._assistant_tip.text, ASSISTANT_TIPS_ZH["greeting"])
+        voice.assert_called_once_with("greeting")
+
+    def test_bundled_asian_mode_ringtone_is_a_playable_wav(self) -> None:
+        path = asian_mode_sound_path()
+        self.assertTrue(os.path.exists(path), path)
+        with wave.open(path, "rb") as clip:
+            frames = clip.getnframes()
+            rate = clip.getframerate()
+            self.assertIn(clip.getnchannels(), (1, 2))
+            self.assertEqual(clip.getsampwidth(), 2)
+            self.assertGreater(rate, 0)
+            self.assertGreater(frames / rate, 1.5)
+
+    def test_toggle_translates_the_chrome_and_switches_back(self) -> None:
+        app = self.app
+        self.assertEqual(app.title(), f"{APP_NAME} {APP_VERSION}")
+        self.assertEqual(app.credit_label.cget("text"), "Developed by Papers")
+        self.assertEqual(app.assistant_toggle_button.cget("text"), "Hide Mr. Papers")
+        self.assertEqual(
+            app._assistant_canvas_tooltip.text,
+            "Click Mr. Papers for another tip",
+        )
+        self.assertEqual(app.course_tree.heading("subject", "text"), "Subject")
+        self.assertEqual(app.scale_tree.heading("grade", "text"), "Grade")
+        self.assertEqual(app.semester_var.get(), "1st Semester")
+        self.assertEqual(
+            app._assistant_window.title(),
+            f"{ASSISTANT_NAME} \u2014 GPA Assistant",
+        )
+
+        app.asian_mode_button.invoke()
+        self.assertTrue(app._asian_mode)
+        self.assertEqual(app.title(), f"{APP_NAME_ZH} {APP_VERSION}")
+        self.assertEqual(app.credit_label.cget("text"), APP_CREDIT_ZH)
+        self.assertEqual(app.asian_mode_button.cget("text"), "\u4e9a\u6d32\u6a21\u5f0f")
+        self.assertIn("\u4e9a\u6d32\u6a21\u5f0f", app._asian_mode_tooltip.text)
+        self.assertEqual(app.assistant_toggle_button.cget("text"), "\u9690\u85cf\u8bba\u6587\u5148\u751f")
+        self.assertEqual(app.course_tree.heading("subject", "text"), "\u8bfe\u7a0b")
+        self.assertEqual(app.scale_tree.heading("grade", "text"), "\u7b49\u7ea7")
+        self.assertEqual(
+            app._assistant_window.title(),
+            f"{ASSISTANT_NAME_ZH} \u2014 \u7ee9\u70b9\u52a9\u624b",
+        )
+        self.assertIn("\u70b9\u51fb\u8bba\u6587\u5148\u751f", app._assistant_canvas_tooltip.text)
+        self.assertEqual(app.count_label.cget("text"), "0 \u95e8\u8bfe\u7a0b")
+        self.assertEqual(app.semester_var.get(), "\u7b2c1\u5b66\u671f")
+        self.assertEqual(app.semester_combo.cget("values"), ("\u7b2c1\u5b66\u671f",))
+        self.assertEqual(
+            app._assistant_tip.key, "greeting"
+        )
+        self.assertEqual(
+            app._assistant_tip.text, ASSISTANT_TIPS_ZH["greeting"]
+        )
+        self.assertTrue(app.assistant_canvas.find_withtag("assistant-asian"))
+
+        app.asian_mode_button.invoke()
+        self.assertFalse(app._asian_mode)
+        self.assertEqual(app.title(), f"{APP_NAME} {APP_VERSION}")
+        self.assertEqual(app.credit_label.cget("text"), "Developed by Papers")
+        self.assertEqual(app.asian_mode_button.cget("text"), "Asian Mode")
+        self.assertEqual(app.assistant_toggle_button.cget("text"), "Hide Mr. Papers")
+        self.assertEqual(app.course_tree.heading("subject", "text"), "Subject")
+        self.assertEqual(app.scale_tree.heading("grade", "text"), "Grade")
+        self.assertEqual(
+            app._assistant_window.title(),
+            f"{ASSISTANT_NAME} \u2014 GPA Assistant",
+        )
+        self.assertEqual(app.count_label.cget("text"), "0 subjects")
+        self.assertEqual(app.semester_var.get(), "1st Semester")
+        self.assertEqual(app.semester_combo.cget("values"), ("1st Semester",))
+        self.assertEqual(app._assistant_tip.text, ASSISTANT_TIPS["greeting"].text)
+        self.assertFalse(app.assistant_canvas.find_withtag("assistant-asian"))
+
+    def test_asian_mode_is_saved_and_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            session = os.path.join(folder, "session.json")
+            first = self._make_app(session)
+            first._finish_welcome()
+            first.asian_mode_button.invoke()
+            saved = load_session(session)
+            self.assertIs(saved["asian_mode"], True)
+            self.assertEqual(saved["version"], 2)
+
+            second = self._make_app(session)
+            self.assertTrue(second._asian_mode)
+            self.assertEqual(second.title(), f"{APP_NAME_ZH} {APP_VERSION}")
+            self.assertEqual(second.asian_mode_button.cget("text"), "\u4e9a\u6d32\u6a21\u5f0f")
+            self.assertEqual(second.count_label.cget("text"), "0 \u95e8\u8bfe\u7a0b")
+            self.assertTrue(
+                any("\u4e00" <= ch <= "\u9fff" for ch in second._assistant_tip.text)
+            )
+            second.asian_mode_button.invoke()
+            self.assertIs(load_session(session)["asian_mode"], False)
+
+            third = self._make_app(session)
+            self.assertFalse(third._asian_mode)
+            self.assertEqual(third.title(), f"{APP_NAME} {APP_VERSION}")
+            self.assertEqual(third.count_label.cget("text"), "0 subjects")
+            self.assertEqual(
+                third._assistant_tip.text, ASSISTANT_TIPS["welcome_back"].text
+            )
+
+            # Sessions written before Asian Mode existed start in English.
+            legacy = os.path.join(folder, "legacy.json")
+            with open(legacy, "w", encoding="utf-8") as handle:
+                json.dump({"version": 2, "onboarded": True, "courses": []}, handle)
+            fourth = self._make_app(legacy)
+            self.assertFalse(fourth._asian_mode)
+            self.assertEqual(fourth.title(), f"{APP_NAME} {APP_VERSION}")
+
+    def test_welcome_screen_translates_in_asian_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            session = os.path.join(folder, "session.json")
+            with open(session, "w", encoding="utf-8") as handle:
+                json.dump(
+                    {"version": 2, "onboarded": False, "asian_mode": True},
+                    handle,
+                )
+            app = self._make_app(session)
+            self.assertTrue(app._welcome_visible)
+            texts = _collect_texts(app.welcome_frame)
+            self.assertIn(APP_NAME_ZH, texts)
+            self.assertIn(APP_CREDIT_ZH, texts)
+            self.assertTrue(any(t.startswith("\u91cd\u8981\uff1a") for t in texts))
+            self.assertTrue(any("\u7b2c1\u5b66\u671f" in t for t in texts))
+            self.assertNotIn("Start with my 1st Semester", texts)
+            app.asian_mode_button.invoke()
+            self.assertFalse(app._asian_mode)
+            texts = _collect_texts(app.welcome_frame)
+            self.assertIn(APP_NAME, texts)
+            self.assertIn(APP_CREDIT, texts)
+            self.assertIn(ECTS_NOTICE_TEXT, texts)
+
+    # -- pure translation helpers ------------------------------------------
+
+    def test_localize_zh_covers_static_and_pattern_strings(self) -> None:
+        self.assertEqual(localize_zh(""), "")
+        self.assertEqual(localize_zh("Hide Mr. Papers"), "\u9690\u85cf\u8bba\u6587\u5148\u751f")
+        self.assertEqual(localize_zh("Subject"), "\u8bfe\u7a0b")
+        self.assertEqual(localize_zh("1st Semester"), "\u7b2c1\u5b66\u671f")
+        self.assertEqual(localize_zh("12th Semester"), "\u7b2c12\u5b66\u671f")
+        self.assertEqual(localize_zh("Fall 2026"), "Fall 2026")
+        self.assertEqual(localize_zh("My Custom Course"), "My Custom Course")
+        self.assertEqual(
+            localize_zh("2 semesters \u00b7 60 ECTS \u00b7 CGPA 3.75"),
+            "2 \u4e2a\u5b66\u671f \u00b7 60 ECTS \u00b7 \u7d2f\u8ba1\u7ee9\u70b9 3.75",
+        )
+        self.assertEqual(
+            localize_zh("Predicted grade: AA (4.0)"),
+            "\u9884\u6d4b\u7b49\u7ea7\uff1aAA\uff084.0\uff09",
+        )
+        self.assertEqual(
+            localize_zh("Added!  Grade AA (4.0)  \u2022  ECTS 5"),
+            "\u5df2\u6dfb\u52a0\uff01\u7b49\u7ea7 AA\uff084.0\uff09  \u2022  ECTS 5",
+        )
+        self.assertEqual(
+            localize_zh("2 subjects"), "2 \u95e8\u8bfe\u7a0b"
+        )
+        self.assertEqual(
+            localize_zh("Renamed semester to Fall 2026."),
+            "\u5b66\u671f\u5df2\u91cd\u547d\u540d\u4e3a Fall 2026\u3002",
+        )
+        self.assertEqual(
+            localize_zh("Row 3 needs a subject name."),
+            "\u7b2c 3 \u884c\u9700\u8981\u8bfe\u7a0b\u540d\u79f0\u3002",
+        )
+        self.assertEqual(
+            localize_zh("ECTS value cannot exceed 30 for one subject."),
+            "\u4e00\u95e8\u8bfe\u7684 ECTS \u5b66\u5206\u4e0d\u80fd\u8d85\u8fc7 30\u3002",
+        )
+        self.assertEqual(
+            localize_zh("Not a translated phrase"), "Not a translated phrase"
+        )
+
+    # -- Mr. Papers in Asian Mode ------------------------------------------
+
+    def test_assistant_verdict_zh_refuses_anything_below_4(self) -> None:
+        self.assertEqual(ASSISTANT_STRICT_KEY, "verdict_strict")
+        self.assertIn(ASSISTANT_STRICT_KEY, ASSISTANT_TIPS_ZH)
+        self.assertEqual(
+            set(ASSISTANT_TIPS_ZH),
+            set(ASSISTANT_TIPS) | {ASSISTANT_STRICT_KEY},
+        )
+        self.assertEqual(set(ASSISTANT_VERDICT_TEMPLATES_ZH), {"perfect", "strict"})
+        for templates in ASSISTANT_VERDICT_TEMPLATES_ZH.values():
+            self.assertEqual(len(templates), 3)
+            self.assertEqual(len(set(templates)), 3)
+
+        for value in (0.0, 1.25, 2.5, 3.0, 3.5, 3.99, 3.999):
+            for step in range(3):
+                with self.subTest(value=value, step=step):
+                    key, pose, text = assistant_verdict_zh(value, "GPA", step)
+                    self.assertEqual(key, ASSISTANT_STRICT_KEY)
+                    self.assertEqual(pose, ASSISTANT_POSE_SMUG)
+                    self.assertIn(f"{value:.2f}", text)
+                    self.assertIn("\u7ee9\u70b9", text)
+                    self.assertTrue(
+                        any("\u4e00" <= ch <= "\u9fff" for ch in text)
+                    )
+                    _, _, cgpa_text = assistant_verdict_zh(value, "CGPA", step)
+                    self.assertIn("\u7d2f\u8ba1\u7ee9\u70b9", cgpa_text)
+
+        strict_texts = {
+            assistant_verdict_zh(3.5, "GPA", step)[2] for step in range(3)
+        }
+        self.assertEqual(len(strict_texts), 3)
+
+        for value in (4.0, 4.0001):
+            for step in range(3):
+                with self.subTest(value=value, step=step):
+                    key, pose, text = assistant_verdict_zh(value, "GPA", step)
+                    self.assertEqual(key, "verdict_elite")
+                    self.assertEqual(pose, ASSISTANT_POSE_THUMBS)
+                    self.assertIn("4.00", text)
+                    self.assertIn("\u7ee9\u70b9", text)
+                    _, _, cgpa_text = assistant_verdict_zh(value, "CGPA", step)
+                    self.assertIn("\u7d2f\u8ba1\u7ee9\u70b9", cgpa_text)
+
+        perfect_texts = {
+            assistant_verdict_zh(4.0, "GPA", step)[2] for step in range(3)
+        }
+        self.assertEqual(len(perfect_texts), 3)
+
+    def test_live_verdicts_follow_the_asian_rule_and_switch_back(self) -> None:
+        app = self.app
+        app.asian_mode_button.invoke()
+        self.add_grade("Calculus", "AA", "5")
+        self.assertEqual(app._assistant_tip.key, "first_subject")
+        app._assistant_tip_countdown = 0
+        self.add_grade("Physics", "AA", "5")  # 4.00
+        # Course input reactions no longer auto-comment the GPA.
+        self.assertEqual(app._assistant_tip.key, "added")
+        self.assertFalse(app._assistant_tip.key.startswith("verdict_"))
+
+        def show_live_verdict() -> None:
+            for _ in range(len(ASSISTANT_TOUR) + 1):
+                app._on_assistant_clicked()
+                if app._assistant_tip_english.key.startswith("verdict_"):
+                    return
+            self.fail("clicking did not reach the live verdict")
+
+        show_live_verdict()
+        self.assertEqual(app._assistant_tip.key, "verdict_elite")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        self.assertIn("4.00", app._assistant_tip.text)
+        self.assertIn("\u7ee9\u70b9", app._assistant_tip.text)
+
+        app.course_tree.selection_set("1")
+        app._start_edit()
+        app.grade_var.set("BB")
+        app._assistant_tip_countdown = 0
+        app._add_course()  # 3.50
+        self.assertEqual(app._assistant_tip.key, "updated")
+        self.assertFalse(app._assistant_tip.key.startswith("verdict_"))
+        show_live_verdict()
+        self.assertEqual(app._assistant_tip.key, ASSISTANT_STRICT_KEY)
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_SMUG)
+        self.assertIn("3.50", app._assistant_tip.text)
+        self.assertIn("\u7ee9\u70b9", app._assistant_tip.text)
+        self.assertEqual(app._assistant_tip_english.metric, "GPA")
+        self.assertAlmostEqual(app._assistant_tip_english.value, 3.50)
+        self.assertEqual(app._assistant_tip_english.key, "verdict_elite")
+
+        app._new_semester()
+        self.add_grade("Chemistry", "AA", "5")
+        self.add_grade("Biology", "AA", "5")  # CGPA 3.75
+        self.assertFalse(app._assistant_tip.key.startswith("verdict_"))
+        show_live_verdict()
+        self.assertEqual(app._assistant_tip.key, ASSISTANT_STRICT_KEY)
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_SMUG)
+        self.assertIn("\u7d2f\u8ba1\u7ee9\u70b9 3.75", app._assistant_tip.text)
+
+        app.asian_mode_button.invoke()
+        self.assertFalse(app._asian_mode)
+        self.assertEqual(app._assistant_tip.key, "verdict_elite")
+        self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_THUMBS)
+        self.assertEqual(app._assistant_tip.metric, "CGPA")
+        self.assertAlmostEqual(app._assistant_tip.value, 3.75)
+        self.assertFalse(
+            any("\u4e00" <= ch <= "\u9fff" for ch in app._assistant_tip.text)
+        )
+
+    def test_asian_private_spot_sequence_uses_chinese_lines(self) -> None:
+        app = self.app
+        app.asian_mode_button.invoke()
+        geometry = app._assistant_geometry
+        assert geometry is not None
+        ox, oy, k = geometry
+        x0, y0, x1, y1 = ASSISTANT_PRIVATE_SPOT
+        poke = types.SimpleNamespace(
+            x=ox + (x0 + x1) / 2.0 * k, y=oy + (y0 + y1) / 2.0 * k
+        )
+        with patch.object(app, "_play_assistant_voice"), patch.object(
+            app, "after", return_value="close-job"
+        ), patch.object(app, "_on_close") as on_close:
+            for key in ASSISTANT_PRIVATE_KEYS:
+                self.assertEqual(app._on_assistant_clicked(poke), "break")
+                self.assertEqual(app._assistant_tip.key, key)
+                self.assertEqual(app._assistant_tip.pose, ASSISTANT_POSE_CROSS)
+                self.assertEqual(app._assistant_tip.text, ASSISTANT_TIPS_ZH[key])
+                self.assertTrue(
+                    any("\u4e00" <= ch <= "\u9fff" for ch in app._assistant_tip.text)
+                )
+            on_close.assert_not_called()
+            self.assertEqual(app._assistant_close_job, "close-job")
+            # One more poke while the close countdown runs closes at once.
+            self.assertEqual(
+                app._on_assistant_clicked(poke), "break"
+            )
+            on_close.assert_called_once()
+            self.assertIsNone(app._assistant_close_job)
+
+    def test_assistant_tips_draw_inside_the_window_in_mandarin(self) -> None:
+        app = self.app
+        app.asian_mode_button.invoke()
+        width, height = app._assistant_window_size()
+        canvas = app.assistant_canvas
+        wrap_width = (
+            app.px(ASSISTANT_WINDOW_WIDTH)
+            - 2 * app.px(6)
+            - 2 * app.px(12)
+        )
+        for key, text in ASSISTANT_TIPS_ZH.items():
+            if "{" in text:
+                continue
+            with self.subTest(tip=key):
+                app._set_assistant_tip(AssistantTip(key, ASSISTANT_POSE_WAVE, text))
+                app.update_idletasks()
+                self.assertEqual(app._assistant_tip.text, text)
+                lines = app._wrap_assistant_text(text, wrap_width)
+                self.assertEqual(
+                    "".join(word for line in lines for word, _ in line),
+                    "".join(word for word, _ in app._assistant_tokens(text)),
+                )
+                self.assertLessEqual(len(lines), 3)
+                bbox = canvas.bbox("all")
+                self.assertIsNotNone(bbox)
+                assert bbox is not None
+                self.assertGreaterEqual(bbox[0], 0)
+                self.assertGreaterEqual(bbox[1], 0)
+                self.assertLessEqual(bbox[2], width)
+                self.assertLessEqual(bbox[3], height)
+                bubble = canvas.bbox("assistant-bubble")
+                mascot = canvas.bbox("assistant-mascot")
+                tail = canvas.bbox("assistant-tail")
+                assert bubble is not None and mascot is not None and tail is not None
+                self.assertLessEqual(bubble[3], mascot[1])
+                self.assertGreaterEqual(tail[3], bubble[3] - 1)
+                self.assertGreater(tail[1], bubble[1])
+                self.assertTrue(canvas.find_withtag("assistant-asian"))
+
+        # The gold lantern, big conical hat and long beard are Asian Mode only.
+        app.asian_mode_button.invoke()
+        app._set_assistant_tip(ASSISTANT_TIPS["greeting"])
+        app.update_idletasks()
+        self.assertFalse(canvas.find_withtag("assistant-asian"))
+
+    def test_asian_mode_wears_a_big_conical_hat_and_long_beard(self) -> None:
+        app = self.app
+        canvas = app.assistant_canvas
+        app._set_assistant_tip(ASSISTANT_TIPS["greeting"])
+        app.asian_mode_button.invoke()
+        app.update_idletasks()
+
+        hat = canvas.bbox("assistant-asian-hat")
+        beard = canvas.bbox("assistant-asian-beard")
+        self.assertIsNotNone(hat)
+        self.assertIsNotNone(beard)
+        assert hat is not None and beard is not None
+        # The triangular hat is very wide - most of the 320 px window.
+        self.assertGreater(hat[2] - hat[0], app.px(ASSISTANT_WINDOW_WIDTH) * 0.6)
+        # The pointed beard and drooping mustache reach well down his chest.
+        self.assertGreater(beard[3] - beard[1], app.px(60))
+        self.assertGreater(beard[3], hat[3] + app.px(60))
+        # Glasses were removed; the hat, mustache and beard carry the look.
+        self.assertFalse(canvas.find_withtag("assistant-asian-glasses"))
+        self.assertTrue(canvas.find_withtag("assistant-asian"))
+        self.assertEqual(canvas.bbox("all")[2] <= app.px(ASSISTANT_WINDOW_WIDTH), True)
+
+        app.asian_mode_button.invoke()
+        app.update_idletasks()
+        self.assertFalse(canvas.find_withtag("assistant-asian-hat"))
+        self.assertFalse(canvas.find_withtag("assistant-asian-beard"))
+
+    # -- dynamic UI, dialogs and clipboard ---------------------------------
+
+    def test_dynamic_ui_texts_translate_and_switch_back(self) -> None:
+        app = self.app
+        app.asian_mode_button.invoke()
+        self.add_grade("Calculus", "AA", "5")
+        self.assertEqual(app.count_label.cget("text"), "1 \u95e8\u8bfe\u7a0b")
+        self.assertEqual(
+            app.feedback_label.cget("text"),
+            "\u5df2\u6dfb\u52a0\uff01\u7b49\u7ea7 AA\uff084.0\uff09  \u2022  ECTS A",
+        )
+        self.assertEqual(app.semester_summary_label.cget("text"), "1 \u4e2a\u5b66\u671f \u00b7 5 ECTS")
+        self.assertEqual(
+            app.input_label.cget("text"), localize_zh("Predicted grade")
+        )
+        self.assertIn("\u9884\u6d4b\u7b49\u7ea7", app.input_label.cget("text"))
+
+        app.mode_score_button.invoke()
+        self.assertEqual(
+            app.input_label.cget("text"), localize_zh("Predicted score (0\u2013100)")
+        )
+        app.mode_grade_button.invoke()
+
+        app.grade_var.set("BA")
+        app.credits_var.set("3")
+        preview = app.feedback_label.cget("text")
+        self.assertIn("\u9884\u6d4b\u7b49\u7ea7\uff1aBA", preview)
+        self.assertIn("\u9884\u8ba1\u7ee9\u70b9\uff1a", preview)
+
+        app.course_tree.selection_set("0")
+        app._start_edit()
+        self.assertEqual(app.add_button.cget("text"), "\u4fdd\u5b58\u4fee\u6539")
+        self.assertEqual(app.add_title_label.cget("text"), "\u7f16\u8f91\u8bfe\u7a0b")
+        self.assertIn("\u6b63\u5728\u7f16\u8f91\u201cCalculus\u201d", app.feedback_label.cget("text"))
+        app._cancel_edit()
+        self.assertEqual(app.add_button.cget("text"), "\u6dfb\u52a0\u8bfe\u7a0b")
+        self.assertEqual(app.add_title_label.cget("text"), "\u6dfb\u52a0\u8bfe\u7a0b")
+
+        app.clipboard_clear()
+        app._copy_summary()
+        clipboard = app.clipboard_get()
+        self.assertIn("1. Calculus", clipboard)
+        self.assertIn("ECTS \u603b\u5b66\u5206\uff1a5", clipboard)
+        self.assertIn("\u9884\u6d4b\u7ee9\u70b9\uff1a4.00 / 4.00", clipboard)
+        self.assertEqual(
+            app.feedback_label.cget("text"),
+            localize_zh("Summary copied to the clipboard."),
+        )
+
+        app.target_tab_button.invoke()
+        self.assertEqual(app.planner_note_label.cget("text"), "\u63d0\u524d\u89c4\u5212")
+        app.target_gpa_var.set("3.50")
+        app.target_remaining_ects_var.set("10")
+        self.assertEqual(app.target_semester_status_label.cget("text"), "\u8fdb\u5c55\u987a\u5229")
+        self.assertIn("\u5269\u4f59 10 ECTS", app.target_semester_plan_label.cget("text"))
+        self.assertIn("3.50", app.target_semester_plan_label.cget("text"))
+        app.target_gpa_var.set("4.5")
+        app.target_remaining_ects_var.set("10")
+        self.assertIn(
+            "\u76ee\u6807\u7ee9\u70b9", app.target_plan_hint_label.cget("text")
+        )
+        self.assertEqual(app.target_semester_hero_label.cget("text"), "\u2014")
+
+        app.scale_tab_button.invoke()
+        self.assertEqual(app.planner_note_label.cget("text"), "4.00 = \u6700\u9ad8")
+
+        # Switching back to English restores every dynamic label.
+        app.asian_mode_button.invoke()
+        self.assertEqual(app.count_label.cget("text"), "1 subject")
+        self.assertEqual(
+            app.semester_summary_label.cget("text"), "1 semester \u00b7 5 ECTS"
+        )
+        self.assertEqual(app.add_button.cget("text"), "Add subject")
+        self.assertEqual(app.add_title_label.cget("text"), "Add a subject")
+        self.assertEqual(app.feedback_label.cget("text"), "Summary copied to the clipboard.")
+        self.assertEqual(app.planner_note_label.cget("text"), "4.00 = highest")
+        self.assertEqual(app.input_label.cget("text"), "Predicted grade")
+
+        app.target_tab_button.invoke()
+        app.target_gpa_var.set("3.50")
+        app.target_remaining_ects_var.set("10")
+        english_status = app.target_semester_status_label.cget("text")
+        english_plan = app.target_semester_plan_label.cget("text")
+        english_note = app.planner_note_label.cget("text")
+        self.assertEqual(english_note, "Plan ahead")
+        self.assertEqual(english_status, "ON TRACK")
+        self.assertIn("remaining 10 ects", english_plan.lower())
+        app.asian_mode_button.invoke()
+        self.assertEqual(app.target_semester_status_label.cget("text"), "\u8fdb\u5c55\u987a\u5229")
+        self.assertIn("\u5269\u4f59 10 ECTS", app.target_semester_plan_label.cget("text"))
+        self.assertEqual(app.planner_note_label.cget("text"), "\u63d0\u524d\u89c4\u5212")
+        app.asian_mode_button.invoke()
+        self.assertEqual(app.target_semester_status_label.cget("text"), english_status)
+        self.assertEqual(app.target_semester_plan_label.cget("text"), english_plan)
+        self.assertEqual(app.planner_note_label.cget("text"), english_note)
+
+    def test_dialogs_and_csv_feedback_are_translated(self) -> None:
+        app = self.app
+        app.asian_mode_button.invoke()
+        self.add_grade("Calculus", "AA", "5")
+
+        with patch(
+            "gpa_calculator.simpledialog.askstring", return_value="Spring 2027"
+        ) as ask:
+            app._rename_semester()
+        self.assertEqual(
+            ask.call_args.args, ("\u91cd\u547d\u540d\u5b66\u671f", "\u5b66\u671f\u540d\u79f0\uff1a")
+        )
+        self.assertEqual(
+            app.feedback_label.cget("text"),
+            localize_zh("Renamed semester to Spring 2027."),
+        )
+        with patch("gpa_calculator.simpledialog.askstring", return_value="   "):
+            app._rename_semester()
+        self.assertEqual(
+            app.feedback_label.cget("text"), "\u5b66\u671f\u540d\u79f0\u4e0d\u80fd\u4e3a\u7a7a\u3002"
+        )
+
+        app._new_semester()
+        self.assertEqual(app.semester_var.get(), "\u7b2c2\u5b66\u671f")
+        self.assertEqual(
+            app.semester_combo.cget("values"),
+            ("Spring 2027", "\u7b2c2\u5b66\u671f"),
+        )
+        self.assertEqual(app.semesters[-1].name, "2nd Semester")
+        self.assertEqual(
+            app.feedback_label.cget("text"),
+            "\u5df2\u5f00\u59cb\u7b2c2\u5b66\u671f\u3002\u5728\u4e0b\u9762\u6dfb\u52a0\u4f60\u7684\u7b2c\u4e00\u95e8\u8bfe\u7a0b\u3002",
+        )
+        self.add_grade("Physics", "BB", "4")
+
+        app._assistant_tip_countdown = 0
+        with patch("gpa_calculator.messagebox.askyesno", return_value=False) as ask:
+            app._delete_semester()
+        self.assertEqual(ask.call_args.args[0], "\u5220\u9664\u5b66\u671f")
+        self.assertIn("\u786e\u5b9a\u5220\u9664\u201c\u7b2c2\u5b66\u671f\u201d\u53ca\u5176 1 \u95e8\u8bfe\u7a0b\u5417\uff1f", ask.call_args.args[1])
+        self.assertIn("\u6b64\u64cd\u4f5c\u65e0\u6cd5\u64a4\u9500\u3002", ask.call_args.args[1])
+        self.assertEqual(app._assistant_tip.key, "semester_delete_cancelled")
+
+        with patch("gpa_calculator.messagebox.askyesno", return_value=True) as ask:
+            app._delete_semester()
+        self.assertEqual(app.semester_var.get(), "Spring 2027")
+        self.assertEqual(
+            app.feedback_label.cget("text"), "\u5df2\u5220\u9664 \u7b2c2\u5b66\u671f\u3002"
+        )
+
+        with patch("gpa_calculator.messagebox.askyesno", return_value=True) as ask:
+            app._clear_all()
+        self.assertEqual(ask.call_args.args[0], "\u6e05\u7a7a\u6240\u6709\u8bfe\u7a0b")
+        self.assertEqual(
+            ask.call_args.args[1],
+            "\u786e\u5b9a\u4ece\u672c\u5b66\u671f\u5220\u9664\u5168\u90e8 1 \u95e8\u8bfe\u7a0b\u5417\uff1f",
+        )
+        self.assertIn("\u5df2\u6e05\u7a7a 1 \u95e8\u8bfe\u7a0b", app.feedback_label.cget("text"))
+        self.assertEqual(app.count_label.cget("text"), "0 \u95e8\u8bfe\u7a0b")
+        app._undo()
+        self.assertIn("\u5df2\u64a4\u9500\uff1a1 \u95e8\u8bfe\u7a0b", app.feedback_label.cget("text"))
+        self.assertEqual(app.count_label.cget("text"), "1 \u95e8\u8bfe\u7a0b")
+
+        with tempfile.TemporaryDirectory() as folder:
+            first_csv = os.path.join(folder, "export.csv")
+            with patch(
+                "gpa_calculator.filedialog.asksaveasfilename",
+                return_value=first_csv,
+            ) as dlg:
+                app._export_csv()
+            self.assertEqual(
+                dlg.call_args.kwargs["title"],
+                "\u5c06 Spring 2027 \u5bfc\u51fa\u4e3a CSV",
+            )
+            self.assertEqual(
+                dlg.call_args.kwargs["filetypes"],
+                [("CSV \u6587\u4ef6", "*.csv"), ("\u6240\u6709\u6587\u4ef6", "*.*")],
+            )
+            self.assertEqual(
+                app.feedback_label.cget("text"),
+                "\u5df2\u5bfc\u51fa 1 \u95e8\u8bfe\u7a0b\u5230 export.csv\u3002",
+            )
+
+            all_csv = os.path.join(folder, "all.csv")
+            with patch(
+                "gpa_calculator.filedialog.asksaveasfilename",
+                return_value=all_csv,
+            ) as dlg:
+                app._export_all_csv()
+            self.assertEqual(
+                dlg.call_args.kwargs["title"], "\u5c06\u6240\u6709\u5b66\u671f\u5bfc\u51fa\u4e3a CSV"
+            )
+            self.assertIn("\u5df2\u5bfc\u51fa 1 \u4e2a\u5b66\u671f", app.feedback_label.cget("text"))
+            self.assertIn("1 \u95e8\u8bfe\u7a0b", app.feedback_label.cget("text"))
+
+            import_csv = os.path.join(folder, "import.csv")
+            with open(import_csv, "w", encoding="utf-8-sig", newline="") as handle:
+                handle.write(
+                    courses_to_csv([create_course_from_grade("Biology", "BB", "4")])
+                )
+            with patch(
+                "gpa_calculator.filedialog.askopenfilename",
+                return_value=import_csv,
+            ) as open_dlg, patch(
+                "gpa_calculator.messagebox.askyesno", return_value=True
+            ) as ask:
+                app._import_csv()
+            self.assertEqual(open_dlg.call_args.kwargs["title"], "\u5bfc\u5165 CSV")
+            self.assertEqual(ask.call_args.args[0], "\u5bfc\u5165 CSV")
+            self.assertIn(
+                "\u786e\u5b9a\u7528 import.csv \u4e2d\u7684 1 \u95e8\u8bfe\u7a0b\u66ff\u6362",
+                ask.call_args.args[1],
+            )
+            self.assertEqual(
+                app.feedback_label.cget("text"),
+                "\u5df2\u4ece import.csv \u5bfc\u5165 1 \u95e8\u8bfe\u7a0b\uff08\u66ff\u6362\u4e86 1 \u95e8\uff09\u3002",
+            )
+            self.assertEqual(app.courses[0].name, "Biology")
+
+            bad_csv = os.path.join(folder, "bad.csv")
+            with open(bad_csv, "w", encoding="utf-8", newline="") as handle:
+                handle.write("not,a,valid\nheader\n")
+            with patch(
+                "gpa_calculator.filedialog.askopenfilename", return_value=bad_csv
+            ):
+                app._import_csv()
+            feedback = app.feedback_label.cget("text")
+            self.assertTrue(feedback.startswith("\u5bfc\u5165 bad.csv \u5931\u8d25\uff1a"))
+            self.assertIn("CSV \u8868\u5934\u5fc5\u987b\u5305\u542b\u8bfe\u7a0b", feedback)
+
+    def test_theme_switching_keeps_asian_mode_readable(self) -> None:
+        app = self.app
+        app.asian_mode_button.invoke()
+        self.assertEqual(
+            str(app.assistant_frame.cget("bg")).lower(), LIGHT_THEME.card.lower()
+        )
+        app.set_theme(THEME_DARK)
+        self.assertEqual(app.title(), f"{APP_NAME_ZH} {APP_VERSION}")
+        self.assertEqual(
+            str(app._assistant_window.cget("bg")).lower(), DARK_THEME.bg.lower()
+        )
+        self.assertEqual(
+            str(app.assistant_frame.cget("bg")).lower(), DARK_THEME.card.lower()
+        )
+        self.assertEqual(
+            str(app.assistant_canvas.cget("bg")).lower(), DARK_THEME.card.lower()
+        )
+        self.assertTrue(app.assistant_canvas.find_withtag("assistant-asian"))
+        app.set_theme(THEME_LIGHT)
+        self.assertEqual(app.title(), f"{APP_NAME_ZH} {APP_VERSION}")
+        self.assertEqual(
+            str(app.assistant_frame.cget("bg")).lower(), LIGHT_THEME.card.lower()
+        )
+        self.assertTrue(app.assistant_canvas.find_withtag("assistant-asian"))
+        app.asian_mode_button.invoke()
+        self.assertEqual(app.title(), f"{APP_NAME} {APP_VERSION}")
+        self.assertFalse(app.assistant_canvas.find_withtag("assistant-asian"))
+
+
+class CgpaHistoryTests(unittest.TestCase):
+    def test_cgpa_is_recorded_after_every_semester(self) -> None:
+        semesters = [
+            Semester("1st Semester", [create_course_from_grade("A", "AA", "5")]),
+            Semester("2nd Semester", [create_course_from_grade("B", "BB", "5")]),
+        ]
+        history = cgpa_history(semesters)
+        self.assertEqual(
+            history,
+            [
+                CgpaPoint("1st Semester", 4.0, 4.0),
+                CgpaPoint("2nd Semester", 3.0, 3.5),
+            ],
+        )
+
+    def test_empty_and_ungraded_semesters_keep_the_running_cgpa(self) -> None:
+        self.assertEqual(cgpa_history([]), [])
+        semesters = [
+            Semester("1st Semester", []),
+            Semester("2nd Semester", [create_course_from_grade("A", "AA", "5")]),
+            Semester("3rd Semester", [Course("Seminar", "AA", 0)]),
+            Semester("4th Semester", []),
+            Semester("5th Semester", [create_course_from_grade("C", "CC", "5")]),
+        ]
+        history = cgpa_history(semesters)
+        self.assertEqual([point.gpa for point in history], [None, 4.0, None, None, 2.0])
+        self.assertEqual(
+            [point.cgpa for point in history], [None, 4.0, 4.0, 4.0, 3.0]
+        )
+
+    def test_no_graded_semesters_still_yields_no_cgpa(self) -> None:
+        history = cgpa_history(
+            [Semester("1st Semester", []), Semester("2nd Semester", [])]
+        )
+        self.assertEqual(len(history), 2)
+        self.assertTrue(all(point.cgpa is None for point in history))
+
+    def test_cgpa_credit_totals_matches_graded_courses(self) -> None:
+        semesters = [
+            Semester("1st Semester", [create_course_from_grade("A", "AA", "5")]),
+            Semester("2nd Semester", []),
+            Semester("3rd Semester", [create_course_from_grade("C", "CC", "5")]),
+        ]
+        credits, points = cgpa_credit_totals(semesters)
+        self.assertEqual(credits, 10.0)
+        self.assertEqual(points, 30.0)
+
+
+class SemesterProjectionTests(unittest.TestCase):
+    def test_split_remaining_ects_uses_typical_semesters(self) -> None:
+        self.assertEqual(TYPICAL_ECTS_PER_SEMESTER, 30.0)
+        self.assertEqual(split_remaining_ects(0), [])
+        self.assertEqual(split_remaining_ects(12), [12.0])
+        self.assertEqual(split_remaining_ects(30), [30.0])
+        self.assertEqual(split_remaining_ects(60), [30.0, 30.0])
+        self.assertEqual(split_remaining_ects(45), [30.0, 15.0])
+        self.assertEqual(split_remaining_ects(60, per_semester=20), [20.0, 20.0, 20.0])
+        self.assertEqual(sum(split_remaining_ects(75)), 75.0)
+
+    def test_project_target_semesters_reaches_the_target(self) -> None:
+        plan = plan_target_gpa(3.5, 15.0, 60.0, 60.0)
+        projected = project_target_semesters(plan)
+        self.assertEqual(len(projected), 2)
+        self.assertAlmostEqual(projected[-1].cgpa, 3.5)
+        self.assertEqual([item.number for item in projected], [1, 2])
+        self.assertEqual([item.ects for item in projected], [30.0, 30.0])
+        self.assertTrue(all(isinstance(item, ProjectedSemester) for item in projected))
+        self.assertAlmostEqual(projected[0].required_average, plan.required)
+        self.assertGreater(projected[0].cgpa, projected[1].cgpa)
+
+    def test_project_target_semesters_skips_unreachable_or_nonpositive(self) -> None:
+        self.assertEqual(project_target_semesters(plan_target_gpa(3.9, 15.0, 45.0, 12.0)), [])
+        self.assertEqual(project_target_semesters(plan_target_gpa(4.0, 15.0, 60.0, 0.0)), [])
+        self.assertEqual(project_target_semesters(plan_target_gpa(2.0, 15.0, 60.0, 0.0)), [])
+
+    def test_describe_semester_plan_states_the_average_per_semester(self) -> None:
+        single = plan_target_gpa(3.6, 15.0, 60.0, 12.0)
+        self.assertEqual(
+            describe_semester_plan(single),
+            "Score a 3.10 average in your remaining 12 ECTS to reach 3.60.",
+        )
+        multiple = plan_target_gpa(3.5, 15.0, 60.0, 60.0)
+        self.assertEqual(
+            describe_semester_plan(multiple),
+            "Score a 3.38 average in each of your next 2 semesters "
+            "(60 ECTS left) to reach 3.50.",
+        )
+        self.assertEqual(
+            describe_semester_plan(plan_target_gpa(4.0, 15.0, 60.0, 0.0)),
+            "Target reached \u2014 your average is 4.00.",
+        )
+        self.assertIn(
+            "Not reachable",
+            describe_semester_plan(plan_target_gpa(3.9, 15.0, 45.0, 12.0)),
+        )
+        self.assertEqual(
+            describe_semester_plan(plan_target_gpa(3.8, 15.0, 45.0, 0.0)),
+            "You are at 3.00, 0.80 short of 3.80. Enter your remaining ECTS.",
+        )
+        self.assertEqual(
+            describe_semester_plan(plan_target_gpa(2.0, 15.0, 60.0, 10.0)),
+            "Target 2.00 is already secured \u2014 any grades will do.",
+        )
+
+    def test_describe_semester_plan_localizes_to_mandarin(self) -> None:
+        multiple = plan_target_gpa(3.5, 15.0, 60.0, 60.0)
+        self.assertEqual(
+            localize_zh(describe_semester_plan(multiple)),
+            "接下来 2 个学期（剩余 60 ECTS）每学期保持 3.38 的平均分，即可达到 3.50。",
+        )
+        single = plan_target_gpa(3.6, 15.0, 60.0, 12.0)
+        self.assertEqual(
+            localize_zh(describe_semester_plan(single)),
+            "在剩余 12 ECTS 中保持 3.10 的平均分，即可达到 3.60。",
+        )
+
+
+class CgpaGraphWindowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.app = GpaCalculatorApp()
+        except tk.TclError as exc:  # pragma: no cover - only on display-less systems
+            self.skipTest(f"Tkinter display is unavailable: {exc}")
+        self.app.withdraw()
+
+    def tearDown(self) -> None:
+        if getattr(self, "app", None) is not None:
+            try:
+                self.app.destroy()
+            except tk.TclError:
+                pass
+
+    def add_grade(self, name: str, grade: str, credits: str) -> None:
+        if self.app.mode_var.get() != MODE_GRADE:
+            self.app.mode_grade_button.invoke()
+        self.app.name_var.set(name)
+        self.app.grade_var.set(grade)
+        self.app.credits_var.set(credits)
+        self.app._add_course()
+
+    def open_graph(self):
+        self.app.cgpa_graph_button.invoke()
+        window = self.app._cgpa_graph_window
+        self.assertIsNotNone(window)
+        window.withdraw()
+        return window
+
+    def test_graph_button_opens_a_separate_window_and_reuses_it(self) -> None:
+        app = self.app
+        self.assertEqual(app.cgpa_graph_button.cget("text"), "CGPA graph")
+        app.cgpa_graph_button.invoke()
+        window = app._cgpa_graph_window
+        self.assertIsNotNone(window)
+        self.assertIsInstance(window, tk.Toplevel)
+        self.assertIsNot(window, app)
+        self.assertTrue(window.winfo_exists())
+        window.withdraw()
+        self.assertEqual(window.title(), "CGPA graph")
+        app.cgpa_graph_button.invoke()
+        self.assertIs(app._cgpa_graph_window, window)
+
+    def test_plot_shows_every_semester_and_a_dotted_projection(self) -> None:
+        self.add_grade("Calculus", "AA", "5")
+        self.app._new_semester()
+        self.add_grade("Physics", "CC", "5")
+        self.app.target_gpa_var.set("3.60")
+        self.app.target_remaining_ects_var.set("10")
+        window = self.open_graph()
+        window._draw()
+        canvas = window.canvas
+
+        self.assertEqual(
+            [point.cgpa for point in window._last_draw["points"]], [4.0, 3.0]
+        )
+        points = canvas.find_withtag("actual_point")
+        self.assertEqual(len(points), 2)
+        first = canvas.coords(points[0])
+        second = canvas.coords(points[1])
+        self.assertLess(first[0], second[0])
+        self.assertLess(first[1], second[1])  # 4.00 sits higher than 3.00
+
+        lines = canvas.find_withtag("projection_line")
+        self.assertEqual(len(lines), 1)
+        dash = str(canvas.itemcget(lines[0], "dash")).strip()
+        self.assertTrue(dash, "projection line must be dotted/dashed")
+        coords = canvas.coords(lines[0])
+        self.assertEqual(len(coords), 4)
+        x0, y0, x1, y1 = coords
+        self.assertAlmostEqual(x0, (second[0] + second[2]) / 2.0)
+        self.assertAlmostEqual(y0, (second[1] + second[3]) / 2.0)
+        self.assertGreater(x1, x0)
+        self.assertLess(y1, y0)  # 3.60 target is above the 3.00 CGPA
+        target_line = canvas.find_withtag("target_line")
+        self.assertEqual(len(target_line), 1)
+        self.assertAlmostEqual(y1, canvas.coords(target_line[0])[1])
+        self.assertEqual(len(canvas.find_withtag("projection_point")), 1)
+        self.assertEqual(len(canvas.find_withtag("target_label")), 1)
+        self.assertEqual(
+            canvas.itemcget(canvas.find_withtag("target_label")[0], "text"),
+            "Target 3.60",
+        )
+        self.assertIn("3.60", window._hint_label.cget("text"))
+
+    def test_empty_history_shows_a_friendly_message(self) -> None:
+        window = self.open_graph()
+        window._draw()
+        canvas = window.canvas
+        self.assertEqual(len(canvas.find_withtag("empty_message")), 1)
+        self.assertEqual(len(canvas.find_withtag("actual_point")), 0)
+        self.assertEqual(len(canvas.find_withtag("projection_line")), 0)
+        self.assertEqual(
+            window._hint_label.cget("text"),
+            "Set a desired CGPA to see the dotted projection.",
+        )
+
+    def test_invalid_or_missing_target_hides_the_projection(self) -> None:
+        self.add_grade("Calculus", "AA", "5")
+        self.app.target_gpa_var.set("9")
+        window = self.open_graph()
+        window._draw()
+        canvas = window.canvas
+        self.assertEqual(len(canvas.find_withtag("actual_point")), 1)
+        self.assertEqual(len(canvas.find_withtag("projection_line")), 0)
+        self.assertEqual(len(canvas.find_withtag("target_line")), 0)
+        self.assertEqual(
+            window._hint_label.cget("text"),
+            "Target GPA must be between 0 and 4.",
+        )
+        self.assertEqual(
+            str(window._hint_label.cget("fg")).lower(),
+            LIGHT_THEME.danger_text.lower(),
+        )
+
+        self.app.target_gpa_var.set("")
+        window._draw()
+        self.assertEqual(len(canvas.find_withtag("projection_line")), 0)
+        self.assertEqual(
+            window._hint_label.cget("text"),
+            "Set a desired CGPA to see the dotted projection.",
+        )
+
+    def test_desired_entry_updates_the_planner_and_projection(self) -> None:
+        self.add_grade("Calculus", "AA", "5")
+        window = self.open_graph()
+        window.desired_var.set("3.75")
+        window._apply_desired()
+        self.assertEqual(self.app.target_gpa_var.get(), "3.75")
+        window._draw()
+        self.assertEqual(len(window.canvas.find_withtag("projection_line")), 1)
+
+        window.desired_var.set("4.5")
+        window._apply_desired()
+        self.assertEqual(self.app.target_gpa_var.get(), "3.75")
+        self.assertEqual(
+            window._hint_label.cget("text"),
+            "Target GPA must be between 0 and 4.",
+        )
+        self.assertEqual(len(window.canvas.find_withtag("projection_line")), 1)
+
+        window.desired_var.set("")
+        window._apply_desired()
+        self.assertEqual(self.app.target_gpa_var.get(), "")
+        window._draw()
+        self.assertEqual(len(window.canvas.find_withtag("projection_line")), 0)
+
+    def test_ects_left_box_and_30_ects_note(self) -> None:
+        self.add_grade("Calculus", "AA", "5")
+        self.app.target_gpa_var.set("3.50")
+        self.app.target_remaining_ects_var.set("12")
+        window = self.open_graph()
+        self.assertEqual(window.remaining_var.get(), "12")
+        self.assertEqual(window._remaining_label.cget("text"), "ECTS left")
+        self.assertEqual(
+            window._note_label.cget("text"), "Usually 30 ECTS per semester."
+        )
+        self.assertEqual(len(window.canvas.find_withtag("projection_line")), 1)
+
+        window.desired_var.set("3.70")
+        window.remaining_var.set("15")
+        window._apply_desired()
+        self.assertEqual(self.app.target_gpa_var.get(), "3.70")
+        self.assertEqual(self.app.target_remaining_ects_var.get(), "15")
+        window._draw()
+        self.assertEqual(window._last_draw["target"], 3.70)
+        self.assertEqual(window._last_draw["remaining"], 15.0)
+        self.assertIn("15 ECTS", window._hint_label.cget("text"))
+        projection_label = window.canvas.find_withtag("projection_label")[0]
+        self.assertIn("15 ECTS", window.canvas.itemcget(projection_label, "text"))
+
+        # Invalid ECTS leaves the planner values untouched and explains why.
+        window.remaining_var.set("abc")
+        window._apply_desired()
+        self.assertEqual(self.app.target_gpa_var.get(), "3.70")
+        self.assertEqual(self.app.target_remaining_ects_var.get(), "15")
+        self.assertEqual(
+            window._hint_label.cget("text"),
+            "Remaining ECTS must be a number.",
+        )
+
+        # Planner edits still sync back into the graph window box.
+        self.app.target_remaining_ects_var.set("20")
+        self.assertEqual(window.remaining_var.get(), "20")
+
+    def test_advice_and_projection_show_what_to_score_each_semester(self) -> None:
+        self.add_grade("Calculus", "AA", "15")
+        self.app.target_gpa_var.set("3.50")
+        self.app.target_remaining_ects_var.set("60")
+        window = self.open_graph()
+        window._draw()
+        self.assertEqual(
+            window._advice_label.cget("text"),
+            "Score a 3.38 average in each of your next 2 semesters "
+            "(60 ECTS left) to reach 3.50.",
+        )
+        projected = window._last_draw["projected"]
+        self.assertEqual(len(projected), 2)
+        canvas = window.canvas
+        self.assertEqual(len(canvas.find_withtag("projection_line")), 2)
+        self.assertEqual(len(canvas.find_withtag("projection_point")), 2)
+        labels = [
+            canvas.itemcget(item, "text")
+            for item in canvas.find_withtag("projection_label")
+        ]
+        self.assertEqual(labels, ["Semester +1\n30 ECTS", "Semester +2\n30 ECTS"])
+        # Intermediate projected CGPA is labelled; the endpoint is on the target.
+        self.assertEqual(
+            canvas.itemcget(canvas.find_withtag("projection_value")[0], "text"),
+            "3.58",
+        )
+        self.assertEqual(window._last_draw["target"], 3.50)
+        self.assertEqual(
+            str(window._advice_label.cget("fg")).lower(),
+            LIGHT_THEME.accent_text.lower(),
+        )
+
+        self.app.asian_mode_button.invoke()
+        self.assertEqual(
+            window._advice_label.cget("text"),
+            "接下来 2 个学期（剩余 60 ECTS）每学期保持 3.38 的平均分，即可达到 3.50。",
+        )
+        self.assertEqual(
+            [
+                window.canvas.itemcget(item, "text")
+                for item in window.canvas.find_withtag("projection_label")
+            ],
+            ["学期 +1\n30 ECTS", "学期 +2\n30 ECTS"],
+        )
+
+    def test_unreachable_target_explains_without_future_points(self) -> None:
+        self.add_grade("Calculus", "BB", "15")
+        self.app.target_gpa_var.set("3.60")
+        self.app.target_remaining_ects_var.set("12")
+        window = self.open_graph()
+        window._draw()
+        self.assertEqual(window._last_draw["projected"], [])
+        self.assertEqual(
+            window._advice_label.cget("text"),
+            "Not reachable in 12 ECTS \u2014 best possible is 3.44.",
+        )
+        self.assertEqual(
+            str(window._advice_label.cget("fg")).lower(),
+            LIGHT_THEME.danger_text.lower(),
+        )
+        self.assertEqual(len(window.canvas.find_withtag("projection_point")), 1)
+
+    def test_graph_window_localizes_and_follows_theme_changes(self) -> None:
+        self.add_grade("Calculus", "AA", "5")
+        self.app.target_gpa_var.set("3.50")
+        window = self.open_graph()
+        self.assertEqual(window.title(), "CGPA graph")
+        self.assertEqual(
+            str(window.canvas.cget("bg")).lower(), LIGHT_THEME.card.lower()
+        )
+
+        self.app.asian_mode_button.invoke()
+        self.assertEqual(window.title(), localize_zh("CGPA graph"))
+        self.assertEqual(
+            window.apply_button.cget("text"), localize_zh("Update projection")
+        )
+        self.assertEqual(
+            window._desired_label.cget("text"),
+            localize_zh("Desired final CGPA"),
+        )
+        self.assertEqual(
+            window._remaining_label.cget("text"), localize_zh("ECTS left")
+        )
+        self.assertEqual(
+            window._note_label.cget("text"),
+            localize_zh("Usually 30 ECTS per semester."),
+        )
+        self.assertTrue(
+            str(window._hint_label.cget("text")).startswith(
+                localize_zh("Dotted projection toward your target:")
+            )
+        )
+
+        self.app.set_theme(THEME_DARK)
+        self.assertEqual(
+            str(window.canvas.cget("bg")).lower(), DARK_THEME.card.lower()
+        )
+        self.assertEqual(
+            str(window._title_label.cget("bg")).lower(), DARK_THEME.bg.lower()
+        )
+
+        self.app.set_theme(THEME_LIGHT)
+        self.assertEqual(
+            str(window.canvas.cget("bg")).lower(), LIGHT_THEME.card.lower()
+        )
+        self.app.asian_mode_button.invoke()
+        self.assertEqual(window.title(), "CGPA graph")
+        self.assertEqual(window.apply_button.cget("text"), "Update projection")
+
+    def test_closing_the_graph_window_allows_reopening(self) -> None:
+        window = self.open_graph()
+        window._close()
+        self.assertIsNone(self.app._cgpa_graph_window)
+        reopened = self.open_graph()
+        self.assertIsNot(reopened, window)
+        self.assertTrue(reopened.winfo_exists())
+
+
+class GpaRewardClipTests(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.app = GpaCalculatorApp()
+        except tk.TclError as exc:  # pragma: no cover - only on display-less systems
+            self.skipTest(f"Tkinter display is unavailable: {exc}")
+        self.app.withdraw()
+        self._anim_patch = patch.object(
+            self.app, "_animations_enabled", return_value=True
+        )
+        self._anim_patch.start()
+
+    def tearDown(self) -> None:
+        self._anim_patch.stop()
+        if getattr(self, "app", None) is not None:
+            try:
+                self.app.destroy()
+            except tk.TclError:
+                pass
+
+    def add_grade(self, name: str, grade: str, credits: str) -> None:
+        self.app.name_var.set(name)
+        self.app.grade_var.set(grade)
+        self.app.credits_var.set(credits)
+        self.app._add_course()
+
+    def add_strong_courses(self, count: int = 5) -> None:
+        for index in range(count):
+            self.add_grade(f"Subject {index}", "AA", "5")
+
+    def finish_filling(self) -> None:
+        """Simulate the quiet-pause timer running out after the last edit."""
+        app = self.app
+        app._cancel_cat_reward_idle()
+        app._on_cat_reward_idle()
+
+    def test_reward_frames_are_bundled_transparent_pngs(self) -> None:
+        frames = cat_reward_frame_paths()
+        self.assertEqual(len(frames), 209)
+        self.assertTrue(all(os.path.exists(path) for path in frames))
+        self.assertEqual(os.path.basename(frames[0]), "frame_000.png")
+        self.assertEqual(os.path.basename(frames[-1]), "frame_208.png")
+        photo = tk.PhotoImage(file=frames[0])
+        self.assertEqual((photo.width(), photo.height()), (200, 310))
+        self.assertEqual(self.app.assistant_canvas.find_withtag(CAT_REWARD_TAG), ())
+        # The MP4's audio track was extracted alongside the frames.
+        sound = cat_reward_sound_path()
+        self.assertTrue(os.path.exists(sound))
+        self.assertTrue(sound.endswith("cat_reward.wav"))
+        with wave.open(sound, "rb") as clip:
+            self.assertEqual(clip.getnchannels(), 2)
+            self.assertGreaterEqual(clip.getnframes() / clip.getframerate(), 6.9)
+
+    def test_clip_plays_only_when_semester_gpa_is_above_3_5(self) -> None:
+        app = self.app
+        # Four perfect subjects (GPA 4.00) are still not enough.
+        for index in range(4):
+            self.add_grade(f"Subject {index}", "AA", "5")
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertFalse(app._cat_reward_playing)
+        self.assertEqual(app.assistant_canvas.find_withtag(CAT_REWARD_TAG), ())
+
+        # The fifth subject brings the GPA to 3.90 with at least 5 subjects.
+        self.add_grade("Subject 4", "BA", "5")
+        # The clip waits until the user has stopped editing for a moment.
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNotNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+        self.assertIsNotNone(app._cat_reward_job)
+        self.assertEqual(len(app._cat_reward_frames), 209)
+        self.assertEqual(app._cat_reward_index, 0)
+        canvas = app.assistant_canvas
+        # The stick-man is removed while the cat takes his place.
+        self.assertEqual(canvas.find_withtag("assistant-mascot"), ())
+        self.assertEqual(canvas.find_withtag("assistant-asian"), ())
+        items = canvas.find_withtag(CAT_REWARD_TAG)
+        self.assertEqual(len(items), 1)
+        photo = app._cat_reward_photo
+        self.assertIsNotNone(photo)
+        self.assertEqual((photo.width(), photo.height()), (200, 310))
+        x, y = canvas.coords(items[0])
+        self.assertAlmostEqual(x, 160.0)
+        self.assertAlmostEqual(y, 330.0)
+
+        # A lower grade brings the GPA below the threshold; no new clip starts.
+        app._finish_cat_reward_clip()
+        self.add_grade("Chemistry", "CC", "30")
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_idle_job)
+
+    def test_five_courses_at_exactly_3_5_do_not_play(self) -> None:
+        app = self.app
+        for index in range(5):
+            self.add_grade(f"Subject {index}", "BA", "5")
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertFalse(app._cat_reward_playing)
+
+    def test_clip_plays_once_per_semester_and_does_not_restart(
+        self,
+    ) -> None:
+        app = self.app
+        self.add_strong_courses()
+        self.assertIsNotNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+        first_job = app._cat_reward_job
+        app._cat_reward_index = 4
+
+        # Adding another subject while the clip is already playing neither
+        # restarts it nor queues a second copy.
+        self.add_grade("Physics", "AA", "5")
+        self.assertTrue(app._cat_reward_playing)
+        self.assertEqual(app._cat_reward_index, 4)
+        self.assertEqual(app._cat_reward_job, first_job)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.assertEqual(
+            len(app.assistant_canvas.find_withtag(CAT_REWARD_TAG)), 1
+        )
+
+        # Once a semester has had its clip, later edits and revisits stay quiet.
+        app._finish_cat_reward_clip()
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertFalse(app._cat_reward_playing)
+        self.add_grade("Chemistry", "AA", "5")
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_idle_job)
+
+        # Another semester gets its own single clip.
+        app._new_semester()
+        self.add_strong_courses()
+        self.assertIsNotNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+        app._finish_cat_reward_clip()
+
+        # Switching back and forth never replays an already rewarded semester.
+        app._select_semester(0)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertFalse(app._cat_reward_playing)
+        app._select_semester(1)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertFalse(app._cat_reward_playing)
+
+    def test_typing_a_new_subject_keeps_the_reward_waiting(self) -> None:
+        app = self.app
+        self.add_strong_courses(4)
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.add_grade("Subject 4", "AA", "5")
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNotNone(app._cat_reward_idle_job)
+
+        # Starting the next subject cancels the pending quiet-pause clip.
+        app.name_var.set("Physics")
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertFalse(app._cat_reward_playing)
+
+        # Clearing the form again lets the timer restart; then it plays once.
+        app.name_var.set("")
+        self.assertIsNotNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+
+    def test_reward_rearms_after_gpa_drops_to_3_5_or_below(self) -> None:
+        app = self.app
+        self.add_strong_courses()
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+        app._finish_cat_reward_clip()
+
+        self.add_grade("Chemistry", "CC", "30")
+        self.assertFalse(app._cat_reward_playing)
+        self.assertFalse(app._cat_reward_semester_done(app._active_semester))
+        app.course_tree.selection_set("5")
+        app._remove_selected()
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNotNone(app._cat_reward_idle_job)
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+
+    def test_advancing_frames_and_finishing_cleans_up_the_overlay(self) -> None:
+        app = self.app
+        app._assistant_enabled = True
+        self.add_strong_courses()
+        self.finish_filling()
+        self.assertTrue(app._cat_reward_playing)
+        first_photo = app._cat_reward_photo
+        app._cancel_cat_reward_job()
+        app._advance_cat_reward_clip()
+        self.assertEqual(app._cat_reward_index, 1)
+        self.assertIsNot(app._cat_reward_photo, first_photo)
+        self.assertEqual(
+            len(app.assistant_canvas.find_withtag(CAT_REWARD_TAG)), 1
+        )
+        self.assertIsNotNone(app._cat_reward_job)
+
+        app._cat_reward_index = len(app._cat_reward_frames) - 1
+        app._cancel_cat_reward_job()
+        app._advance_cat_reward_clip()
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_job)
+        self.assertIsNone(app._cat_reward_photo)
+        self.assertEqual(app._cat_reward_frames, [])
+        self.assertEqual(app.assistant_canvas.find_withtag(CAT_REWARD_TAG), ())
+        # The character is still drawn underneath for when he is shown again.
+        self.assertGreater(
+            len(app.assistant_canvas.find_withtag("assistant-mascot")), 0
+        )
+
+    def test_only_the_clip_soundtrack_plays_while_it_is_on_screen(self) -> None:
+        app = self.app
+        calls: list[tuple[object, object]] = []
+
+        def fake_play(sound: object, flags: object) -> None:
+            calls.append((sound, flags))
+
+        fake_winsound = types.SimpleNamespace(
+            PlaySound=fake_play,
+            SND_FILENAME=1,
+            SND_ASYNC=2,
+            SND_NODEFAULT=4,
+            SND_PURGE=8,
+        )
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            sys.modules, {"winsound": fake_winsound}
+        ):
+            app._session_path = os.path.join(folder, "session.json")
+            app._startup_sound_played = True
+            app._assistant_enabled = True
+            app._assistant_spoken_key = None
+            self.add_strong_courses()
+            self.assertFalse(app._cat_reward_playing)
+            self.finish_filling()
+            self.assertTrue(app._cat_reward_playing)
+
+            # The assistant clip was stopped, then the clip's own soundtrack
+            # from the MP4 started playing.
+            self.assertEqual(calls[-2], (None, fake_winsound.SND_PURGE))
+            self.assertEqual(
+                calls[-1],
+                (
+                    cat_reward_sound_path(),
+                    fake_winsound.SND_FILENAME
+                    | fake_winsound.SND_ASYNC
+                    | fake_winsound.SND_NODEFAULT,
+                ),
+            )
+            self.assertTrue(str(calls[-1][0]).endswith(".wav"))
+            self.assertFalse(str(calls[-1][0]).endswith(".mp4"))
+
+            # No other app sound may replace or interrupt the clip audio.
+            calls.clear()
+            app._play_sound_file(assistant_voice_path("greeting"))
+            app._play_assistant_voice("greeting")
+            app._play_asian_mode_sound()
+            self.assertEqual(calls, [])
+            self.assertEqual(app._assistant_voice_pending, None)
+
+            # Once the clip ends its audio stops and normal sounds work again.
+            app._finish_cat_reward_clip()
+            self.assertFalse(app._cat_reward_playing)
+            self.assertEqual(calls, [(None, fake_winsound.SND_PURGE)])
+            calls.clear()
+            app._play_sound_file(assistant_voice_path("greeting"))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], assistant_voice_path("greeting"))
+
+    def test_stickman_hidden_during_clip_and_returns_afterwards(self) -> None:
+        app = self.app
+        app._assistant_enabled = True
+        self.add_strong_courses()
+        self.finish_filling()
+        canvas = app.assistant_canvas
+        self.assertTrue(app._cat_reward_playing)
+        self.assertEqual(canvas.find_withtag("assistant-mascot"), ())
+        self.assertEqual(len(canvas.find_withtag(CAT_REWARD_TAG)), 1)
+        # The speech bubble stays while the stick-man is away.
+        self.assertGreater(len(canvas.find_withtag("assistant-bubble")), 0)
+
+        # Clicking where the hidden stick-man used to be does nothing.
+        tip_before = app._assistant_tip.key
+        step_before = app._assistant_private_step
+        app._on_assistant_clicked(None)
+        self.assertEqual(app._assistant_tip.key, tip_before)
+        self.assertEqual(app._assistant_private_step, step_before)
+
+        app._finish_cat_reward_clip()
+        self.assertFalse(app._cat_reward_playing)
+        self.assertEqual(canvas.find_withtag(CAT_REWARD_TAG), ())
+        self.assertGreater(len(canvas.find_withtag("assistant-mascot")), 0)
+        # The cat is replaced by the stick-man, bubble and tail still drawn.
+        self.assertEqual(len(canvas.find_withtag("assistant-bubble")), 1)
+        self.assertGreater(len(canvas.find_withtag("assistant-tail")), 0)
+
+        # Clicking works again once he is back.
+        app._on_assistant_clicked(None)
+        self.assertNotEqual(app._assistant_tip.key, tip_before)
+
+    def test_withdrawn_window_and_startup_do_not_trigger_the_clip(self) -> None:
+        app = self.app
+        app._animations_enabled = lambda: False  # type: ignore[method-assign]
+        self.add_strong_courses()
+        self.assertFalse(app._cat_reward_playing)
+        self.assertIsNone(app._cat_reward_idle_job)
+        self.assertEqual(app.assistant_canvas.find_withtag(CAT_REWARD_TAG), ())
+
+        # Even with animations on, nothing is queued before startup is ready.
+        with patch.object(app, "_animations_enabled", return_value=True):
+            app._cat_reward_ready = False
+            app._refresh()
+            self.assertFalse(app._cat_reward_playing)
+            self.assertIsNone(app._cat_reward_idle_job)
 
 
 if __name__ == "__main__":

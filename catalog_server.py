@@ -13,6 +13,7 @@ Endpoints
 GET    /                     API information
 GET    /api/health           health, course count and revision
 GET    /api/courses          full catalog as JSON (supports ETag / 304)
+POST   /api/courses/import   import a CSV catalog, merge or replace (admin key)
 PUT    /api/courses/<code>   add or update one course   (admin key)
 DELETE /api/courses/<code>   delete one course          (admin key)
 GET    /admin                browser admin panel (asks for the admin key)
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hmac
+import io
 import json
 import math
 import os
@@ -40,7 +42,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 API_VERSION = 1
 MAX_CODE_LENGTH = 24
@@ -48,6 +50,13 @@ MAX_NAME_LENGTH = 80
 MAX_SUBJECT_LABEL_LENGTH = 90
 MAX_ECTS = 30.0
 MAX_BODY_BYTES = 64 * 1024
+MAX_IMPORT_BYTES = 1024 * 1024
+IMPORT_MODES = ("merge", "replace")
+CSV_COLUMN_ALIASES = {
+    "code": {"code", "course code", "course"},
+    "name": {"name", "course name", "title"},
+    "ects": {"ects", "ects value", "credits", "credit"},
+}
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_DB = "catalog.sqlite3"
@@ -145,6 +154,113 @@ def validate_course(code: Any, name: Any, ects: Any) -> tuple[str, str, float]:
             f"{MAX_SUBJECT_LABEL_LENGTH} characters together."
         )
     return clean_code, clean_name, clean_ects
+
+
+def _csv_header_key(raw: Any) -> str:
+    return " ".join(
+        str(raw).strip().casefold().replace("_", " ").replace("-", " ").split()
+    )
+
+
+def _csv_delimiter(text: str) -> str:
+    for line in text.splitlines():
+        if line.strip():
+            counts = {delimiter: line.count(delimiter) for delimiter in ",;\t"}
+            return max(counts, key=counts.get) if any(counts.values()) else ","
+    return ","
+
+
+def decode_catalog_csv(raw: bytes) -> str:
+    """Decode an uploaded CSV, accepting UTF-8, UTF-16 and Windows ANSI."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            raise CatalogValidationError(
+                "CSV file is not valid UTF-16 text."
+            ) from None
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    for encoding in ("cp1254", "cp1252"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise CatalogValidationError(
+        "CSV file must be UTF-8, UTF-16 or Windows ANSI text."
+    )
+
+
+def parse_catalog_csv(raw: bytes | str) -> dict[str, tuple[str, float]]:
+    """Parse and strictly validate an uploaded ``code,name,ects`` CSV.
+
+    Every row is validated before anything is stored; an invalid row rejects
+    the whole file with its row number. Headers are case-insensitive, common
+    aliases are accepted, and comma, semicolon or tab separators work.
+    """
+    text = decode_catalog_csv(raw) if isinstance(raw, bytes) else raw
+    if not text.strip():
+        raise CatalogValidationError("CSV file is empty.")
+    reader = csv.reader(
+        io.StringIO(text.lstrip("\ufeff")), delimiter=_csv_delimiter(text)
+    )
+    header: list[str] | None = None
+    for row in reader:
+        if any(str(cell).strip() for cell in row):
+            header = row
+            break
+    if header is None:
+        raise CatalogValidationError("CSV file is empty.")
+    columns: dict[str, int] = {}
+    for index, label in enumerate(header):
+        key = _csv_header_key(label)
+        for field_name, aliases in CSV_COLUMN_ALIASES.items():
+            if key in aliases and field_name not in columns:
+                columns[field_name] = index
+    missing = [
+        label
+        for field_name, label in (
+            ("code", "code"),
+            ("name", "name"),
+            ("ects", "ects"),
+        )
+        if field_name not in columns
+    ]
+    if missing:
+        raise CatalogValidationError(
+            "CSV header must include code, name and ects "
+            f"(missing: {', '.join(missing)})."
+        )
+
+    courses: dict[str, tuple[str, float]] = {}
+    seen_lines: dict[str, int] = {}
+
+    def cell(row: list[str], field_name: str) -> str:
+        index = columns[field_name]
+        return row[index].strip() if index < len(row) else ""
+
+    for row in reader:
+        if not any(str(value).strip() for value in row):
+            continue
+        line = reader.line_num
+        try:
+            code, name, ects = validate_course(
+                cell(row, "code"), cell(row, "name"), cell(row, "ects")
+            )
+        except CatalogValidationError as exc:
+            raise CatalogValidationError(f"Row {line}: {exc}") from None
+        if code in courses:
+            raise CatalogValidationError(
+                f"Row {line}: duplicate course code {code} "
+                f"(first seen on row {seen_lines[code]})."
+            )
+        courses[code] = (name, ects)
+        seen_lines[code] = line
+    if not courses:
+        raise CatalogValidationError("CSV file has no course rows.")
+    return courses
 
 
 def load_seed_catalog(path: str) -> dict[str, tuple[str, float]]:
@@ -324,6 +440,64 @@ class CatalogStore:
                 revision, _updated_at = self._bump(conn)
         return clean_code, True, revision
 
+    def import_courses(
+        self,
+        courses: dict[str, tuple[str, float]],
+        replace: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically merge or replace the catalog from validated CSV rows."""
+        if not courses:
+            raise CatalogValidationError("CSV file has no course rows.")
+        with self._lock, closing(self._connect()) as conn:
+            existing = {
+                str(row["code"]): (str(row["name"]), float(row["ects"]))
+                for row in conn.execute("SELECT code, name, ects FROM courses")
+            }
+            created = updated = unchanged = 0
+            upserts: list[tuple[str, str, float]] = []
+            for code, (name, ects) in sorted(courses.items()):
+                previous = existing.get(code)
+                if previous is None:
+                    created += 1
+                    upserts.append((code, name, ects))
+                elif previous != (name, ects):
+                    updated += 1
+                    upserts.append((code, name, ects))
+                else:
+                    unchanged += 1
+            removed = sorted(set(existing) - set(courses)) if replace else []
+            changed = bool(upserts or removed)
+            with conn:
+                if upserts:
+                    conn.executemany(
+                        "INSERT INTO courses (code, name, ects) VALUES (?, ?, ?) "
+                        "ON CONFLICT(code) DO UPDATE SET "
+                        "name = excluded.name, ects = excluded.ects",
+                        upserts,
+                    )
+                if removed:
+                    conn.executemany(
+                        "DELETE FROM courses WHERE code = ?",
+                        [(code,) for code in removed],
+                    )
+                if changed:
+                    revision, updated_at = self._bump(conn)
+                else:
+                    revision = int(self._meta(conn, "revision") or 0)
+                    updated_at = self._meta(conn, "updated_at") or ""
+            total = int(conn.execute("SELECT COUNT(*) FROM courses").fetchone()[0])
+        return {
+            "mode": "replace" if replace else "merge",
+            "created": created,
+            "updated": updated,
+            "unchanged": unchanged,
+            "removed": len(removed),
+            "total": total,
+            "revision": revision,
+            "updated_at": updated_at,
+            "changed": changed,
+        }
+
 
 # -- HTTP server --------------------------------------------------------------
 
@@ -370,6 +544,8 @@ class CatalogRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
@@ -423,6 +599,29 @@ class CatalogRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "Request body must be a JSON object.")
         return data
 
+    def _read_csv_body(self) -> bytes:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise ApiError(411, "Content-Length header is required.")
+        try:
+            length = int(raw_length)
+        except ValueError:
+            raise ApiError(400, "Invalid Content-Length header.") from None
+        if length < 0:
+            raise ApiError(400, "Invalid Content-Length header.")
+        if length > MAX_IMPORT_BYTES:
+            self.close_connection = True
+            raise ApiError(
+                413,
+                f"CSV file is too large (maximum {MAX_IMPORT_BYTES // 1024} KB).",
+            )
+        if length == 0:
+            raise ApiError(400, "CSV file is empty.")
+        body = self.rfile.read(length)
+        if not body:
+            raise ApiError(400, "CSV file is empty.")
+        return body
+
     def _require_admin(self) -> None:
         supplied = self.headers.get("X-Admin-Key")
         if not supplied:
@@ -460,15 +659,21 @@ class CatalogRequestHandler(BaseHTTPRequestHandler):
                 self._handle_get(path, head_only)
             elif method == "PUT":
                 self._handle_put(path)
+            elif method == "POST":
+                self._handle_post(path)
             elif method == "DELETE":
                 self._handle_delete(path)
             else:
                 raise ApiError(
                     405,
                     "Method not allowed.",
-                    {"Allow": "GET, HEAD, PUT, DELETE"},
+                    {"Allow": "GET, HEAD, PUT, POST, DELETE"},
                 )
         except ApiError as exc:
+            # An error raised before the request body was read leaves those
+            # bytes on the socket; close the connection so the next request
+            # on it cannot be parsed from the leftover body.
+            self.close_connection = True
             self._send_json(
                 exc.status,
                 {"error": exc.message},
@@ -476,9 +681,11 @@ class CatalogRequestHandler(BaseHTTPRequestHandler):
                 head_only=head_only,
             )
         except CatalogValidationError as exc:
+            self.close_connection = True
             self._send_json(400, {"error": str(exc)}, head_only=head_only)
         except Exception:  # pragma: no cover - defensive last resort
             traceback.print_exc()
+            self.close_connection = True
             self._send_json(500, {"error": "Server error."}, head_only=head_only)
 
     def _handle_get(self, path: str, head_only: bool) -> None:
@@ -489,6 +696,7 @@ class CatalogRequestHandler(BaseHTTPRequestHandler):
                     "name": "GPA Calculator course catalog",
                     "api_version": API_VERSION,
                     "courses": "/api/courses",
+                    "import": "/api/courses/import",
                     "health": "/api/health",
                     "admin": "/admin",
                 },
@@ -566,6 +774,24 @@ class CatalogRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(404, f"Course {code} was not found.")
         self._send_json(200, {"deleted": code, "revision": revision})
 
+    def _handle_post(self, path: str) -> None:
+        if path != "/api/courses/import":
+            raise ApiError(
+                405,
+                "Method not allowed.",
+                {"Allow": "GET, HEAD, PUT, DELETE"},
+            )
+        self._require_admin()
+        query = parse_qs(urlsplit(self.path).query)
+        mode = (query.get("mode") or ["merge"])[0].strip().lower()
+        if mode not in IMPORT_MODES:
+            raise ApiError(400, "mode must be 'merge' or 'replace'.")
+        courses = parse_catalog_csv(self._read_csv_body())
+        result = self.server.store.import_courses(
+            courses, replace=(mode == "replace")
+        )
+        self._send_json(200, result)
+
 
 # -- browser admin panel ------------------------------------------------------
 
@@ -586,8 +812,9 @@ main { max-width: 980px; margin: 22px auto 60px; padding: 0 18px; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
 .row { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
 label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); font-weight:600; }
-input { font:inherit; padding:8px 10px; border:1px solid #CDB9C0; border-radius:6px; color:var(--text); background:#fff; }
-input:focus { outline:2px solid rgba(142,27,58,.25); border-color:var(--burgundy); }
+input, select { font:inherit; padding:8px 10px; border:1px solid #CDB9C0; border-radius:6px; color:var(--text); background:#fff; }
+input[type="file"] { padding:6px; }
+input:focus, select:focus { outline:2px solid rgba(142,27,58,.25); border-color:var(--burgundy); }
 button { font:inherit; cursor:pointer; border:0; border-radius:6px; padding:8px 14px; background:var(--burgundy); color:#fff; font-weight:600; }
 button.secondary { background:#fff; color:var(--burgundy); border:1px solid #CDB9C0; }
 button.danger { background:#fff; color:#A3202C; border:1px solid #E3B5B9; }
@@ -614,7 +841,7 @@ button:disabled { opacity:.5; cursor:not-allowed; }
 <body>
 <header>
   <h1>GPA Calculator - Course catalog admin</h1>
-  <p>Edit course names and ECTS values stored on the server. Apps pick up changes on their next refresh.</p>
+  <p>Edit course names and ECTS values, or upload a CSV course list. Apps pick up changes on their next launch.</p>
 </header>
 <main>
   <section class="card">
@@ -626,6 +853,22 @@ button:disabled { opacity:.5; cursor:not-allowed; }
       <button id="forgetBtn" type="button" class="secondary">Forget key</button>
     </div>
     <div id="status" role="status"></div>
+  </section>
+  <section class="card">
+    <strong>Upload course list (CSV)</strong>
+    <p class="muted" style="margin:6px 0 10px">Columns: <code>code,name,ects</code>. Every row is validated before the catalog changes; one bad row rejects the whole file.</p>
+    <div class="row">
+      <label>CSV file
+        <input id="csvFile" type="file" accept=".csv,text/csv">
+      </label>
+      <label>Mode
+        <select id="importMode">
+          <option value="merge">Update / merge courses</option>
+          <option value="replace">Replace whole catalog</option>
+        </select>
+      </label>
+      <button id="uploadBtn" type="button">Upload CSV</button>
+    </div>
   </section>
   <section class="card">
     <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px">
@@ -655,6 +898,8 @@ button:disabled { opacity:.5; cursor:not-allowed; }
   var listEl = document.getElementById("list");
   var countEl = document.getElementById("count");
   var searchEl = document.getElementById("search");
+  var fileInput = document.getElementById("csvFile");
+  var importMode = document.getElementById("importMode");
 
   function setStatus(text, kind) {
     statusEl.textContent = text || "";
@@ -827,6 +1072,61 @@ button:disabled { opacity:.5; cursor:not-allowed; }
       return loadCourses(false);
     }).catch(function (err) {
       setStatus("Could not add course: " + err.message, "err");
+    }).then(function () {
+      btn.disabled = false;
+    });
+  });
+  document.getElementById("uploadBtn").addEventListener("click", function () {
+    if (!adminKey()) {
+      setStatus("Enter the admin key first.", "err");
+      keyInput.focus();
+      return;
+    }
+    var file = fileInput.files && fileInput.files[0];
+    if (!file) {
+      setStatus("Choose a CSV file first.", "err");
+      return;
+    }
+    var mode = importMode.value;
+    if (mode === "replace" && !window.confirm(
+      "Replace the entire catalog with this CSV? Courses not in the file will be deleted."
+    )) {
+      return;
+    }
+    var btn = this;
+    btn.disabled = true;
+    setStatus("Uploading " + file.name + "...", "");
+    file.arrayBuffer().then(function (buffer) {
+      return fetch("/api/courses/import?mode=" + encodeURIComponent(mode), {
+        method: "POST",
+        headers: {
+          "Accept": "application/json",
+          "Content-Type": "text/csv",
+          "X-Admin-Key": adminKey()
+        },
+        body: buffer
+      }).then(function (resp) {
+        return resp.text().then(function (text) {
+          var data = {};
+          try { data = text ? JSON.parse(text) : {}; } catch (err) { data = {}; }
+          if (!resp.ok) {
+            throw new Error(data.error || ("Upload failed (" + resp.status + ")"));
+          }
+          return data;
+        });
+      });
+    }).then(function (data) {
+      setStatus(
+        "Imported " + file.name + ": " + data.created + " added, " +
+        data.updated + " updated, " + data.unchanged + " unchanged" +
+        (data.removed ? ", " + data.removed + " removed" : "") +
+        ". Catalog now has " + data.total + " courses (revision " + data.revision + ").",
+        "ok"
+      );
+      fileInput.value = "";
+      return loadCourses(false);
+    }).catch(function (err) {
+      setStatus("Could not import CSV: " + err.message, "err");
     }).then(function () {
       btn.disabled = false;
     });

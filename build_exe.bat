@@ -21,6 +21,16 @@ if exist "%~dp0assets\voice\*.wav" (
     echo Bundling recorded assistant voice clips from assets\voice ...
     set VOICE_ARG=--add-data "%~dp0assets\voice;assets\voice"
 )
+set "VOICE_ASIAN_ARG="
+if exist "%~dp0assets\voice_asian\*.wav" (
+    echo Bundling Asian Mode voice clips from assets\voice_asian ...
+    set VOICE_ASIAN_ARG=--add-data "%~dp0assets\voice_asian;assets\voice_asian"
+)
+set "CAT_ARG="
+if exist "%~dp0assets\cat_clap\*.png" (
+    echo Bundling cat reward frames from assets\cat_clap ...
+    set CAT_ARG=--add-data "%~dp0assets\cat_clap;assets\cat_clap"
+)
 
 echo Building dist\GPA_Calculator.exe ...
 %PY% -m PyInstaller --noconfirm --clean --onefile --windowed ^
@@ -28,7 +38,11 @@ echo Building dist\GPA_Calculator.exe ...
     --icon "%~dp0assets\app.ico" ^
     --add-data "%~dp0assets\app.ico;assets" ^
     --add-data "%~dp0assets\course_catalog.csv;assets" ^
+    --add-data "%~dp0assets\asian_mode.wav;assets" ^
+    --add-data "%~dp0assets\startup.wav;assets" ^
     %VOICE_ARG% ^
+    %VOICE_ASIAN_ARG% ^
+    %CAT_ARG% ^
     --distpath "%~dp0dist" ^
     --workpath "%TEMP%\gpa_build" ^
     --specpath "%TEMP%\gpa_build" ^
