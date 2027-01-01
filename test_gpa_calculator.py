@@ -3552,7 +3552,7 @@ class WelcomeTests(unittest.TestCase):
     def test_window_is_branded_without_any_university_name(self) -> None:
         app = self.app
         self.assertEqual(app.title(), f"{APP_NAME} {APP_VERSION}")
-        self.assertEqual(app.title(), "GPA Calculator 3.16")
+        self.assertEqual(app.title(), "GPA Calculator 0.9 Beta")
         all_texts = _collect_texts(app)
         for forbidden in ("Near East", "NEAR EAST", "NEU", "University"):
             self.assertFalse(

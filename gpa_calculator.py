@@ -41,7 +41,7 @@ from typing import Any, Iterable, TypeVar
 # ---------------------------------------------------------------------------
 
 APP_NAME = "GPA Calculator"
-APP_VERSION = "3.16"
+APP_VERSION = "0.9 Beta"
 APP_AUTHOR = "Papers"
 APP_CREDIT = f"Developed by {APP_AUTHOR}"
 SESSION_VERSION = 2
@@ -58,13 +58,13 @@ DEFAULT_FIRST_SEMESTER_NAME = "1st Semester"
 # Optional course list bundled with the app (columns: code, name, ects) and
 # used by the Course dropdown in the Add a subject card.
 COURSE_CATALOG_SUBDIR = ("assets", "course_catalog.csv")
-# Optional course catalog server (catalog_server.py). The app downloads the
-# list at launch, caches it next to the session file, and falls back to the
-# cached copy and then the bundled CSV whenever the server is unreachable.
+# Course catalog server (catalog_server.py). Apps load the course list from
+# the hosted server by default, cache it next to the session file, and fall
+# back to the cached copy and then the bundled CSV when the server is unreachable.
 CATALOG_URL_ENV = "GPA_CATALOG_URL"
 CATALOG_URL_FILENAME = "catalog_url.txt"
 CATALOG_CACHE_FILENAME = "courses_cache.json"
-DEFAULT_CATALOG_URL = "http://127.0.0.1:8765"
+DEFAULT_CATALOG_URL = "https://gpa.papersgpa.app"
 CATALOG_API_PATH = "/api/courses"
 CATALOG_TIMEOUT_SECONDS = 4.0
 CATALOG_MAX_RESPONSE_BYTES = 4 * 1024 * 1024

@@ -1,6 +1,18 @@
 # Changelog
 
-All notable changes to **GPA Calculator** are listed here. The app follows a `3.x` version scheme shown in the window title and header credit.
+All notable changes to **GPA Calculator** are listed here. The version string is shown in the window title and header credit.
+
+## [0.9 Beta] - 2027-01-01
+
+### Changed
+
+- Apps now load their course catalog from the hosted catalog server by default, with cached and bundled offline fallbacks.
+- Removed Docker deployment files and the optional catalog-server section from the README.
+- Renamed the release version to **0.9 Beta**.
+- Polished interaction timing, audio playback and repeat-action behaviour.
+- Automatic feedback is paced across interactions and never repeats a session tip; the opening greeting no longer appears as an automatic mid-session tip.
+- The reward animation now requires at least five courses and a GPA above 3.5.
+- Expanded the automated test suite to 326 tests.
 
 ## [3.16] - 2026-12-31
 

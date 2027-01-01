@@ -2,12 +2,12 @@
 
 **Developed by Papers**
 
-[![Version](https://img.shields.io/badge/version-3.16-8E1B3A)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9_Beta-8E1B3A)](CHANGELOG.md)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Tests: 326](https://img.shields.io/badge/tests-326%20passing-brightgreen)](#tests)
 
-A lightweight desktop app for estimating **semester GPA** and **cumulative GPA** from predicted grades or scores, weighted by each course's **ECTS value**. It runs on the Python standard library, works offline, and includes an optional course catalog server.
+A lightweight desktop app for estimating **semester GPA** and **cumulative GPA** from predicted grades or scores, weighted by each course's **ECTS value**. It runs on the Python standard library, works offline, and loads its course catalog from the catalog server by default.
 
 > **Important:** enter each course's **ECTS value**, not its local credit hours. The app weights every course by ECTS.
 
@@ -27,7 +27,7 @@ A lightweight desktop app for estimating **semester GPA** and **cumulative GPA**
 - **ECTS weighting:** quality points = grade coefficient × ECTS. Courses with 0 ECTS are kept on the list but do not affect the GPA.
 - **Multiple semesters:** save and switch between named semesters; the app calculates the CGPA from all saved results and can plot CGPA progress.
 - **Target GPA planner:** calculate the average needed for a target semester GPA or CGPA, with quick targets, validation and clear status feedback.
-- **Course catalog:** 624 bundled courses with ECTS values and live filtering while typing. An optional catalog server updates the list from CSV uploads without rebuilding the app.
+- **Course catalog:** 624 courses with ECTS values and live filtering while typing. The app loads the latest list from the catalog server by default, with cached and bundled offline fallbacks.
 - **Editing and portability:** edit and undo changes, copy a summary, import or export CSV for one semester or all semesters, and keep data in a local session file.
 - **Comfortable UI:** light and dark themes, keyboard shortcuts, hover hints, input previews and a responsive 1240 × 880 layout.
 
@@ -77,42 +77,6 @@ For example, `BA` in a 4-ECTS course earns `3.5 × 4 = 14.0` quality points. A s
 
 Sessions are saved automatically to `%APPDATA%\GpaCalculator\session.json` on Windows (`~/.gpa_calculator/session.json` on Linux and macOS). Deleting that file resets the app, including the welcome screen.
 
-## Course catalog server (optional)
-
-`catalog_server.py` stores courses and ECTS values in SQLite and serves them over HTTP using only the Python standard library.
-
-```powershell
-python catalog_server.py --admin-key "choose-a-long-key"
-```
-
-Open `http://127.0.0.1:8765/admin` to add or edit courses, or upload a CSV course list. Set the admin key with `--admin-key` or `GPA_ADMIN_KEY`; if omitted, a random key is printed at startup.
-
-**CSV upload:** use columns `code,name,ects` (comma, semicolon or tab separated; UTF-8, UTF-16 or Windows ANSI). The admin panel offers two modes:
-
-- **Merge** adds new courses and updates matching course codes; other courses stay.
-- **Replace** makes the catalog exactly the uploaded file, removing courses not listed.
-
-Every row is validated before anything changes. One invalid row rejects the whole file and reports its row number. The same import is available over HTTP:
-
-```powershell
-curl.exe -X POST "http://127.0.0.1:8765/api/courses/import?mode=merge" -H "X-Admin-Key: YOUR_KEY" -H "Content-Type: text/csv" --data-binary "@courses.csv"
-```
-
-- API: `GET /api/courses`, `GET /api/health`, `POST /api/courses/import?mode=merge|replace`, `PUT /api/courses/<code>` and `DELETE /api/courses/<code>`. Write endpoints require the `X-Admin-Key` header.
-- The app downloads the catalog on launch, caches it locally, and falls back to the cached or bundled list if the server is unavailable. Restart the app to pick up new uploads.
-- Server URL: `GPA_CATALOG_URL`, then `catalog_url.txt` beside the session file (`%APPDATA%\GpaCalculator\catalog_url.txt` on Windows), then `http://127.0.0.1:8765`. Set it to `off` to disable sync.
-
-To deploy with Docker:
-
-```powershell
-docker build -t gpa-catalog .
-docker run -d --name gpa-catalog -p 8765:8765 `
-  -e GPA_ADMIN_KEY="choose-a-long-key" `
-  -v gpa-catalog-data:/data gpa-catalog
-```
-
-On a cloud host, build the repository's `Dockerfile`, set `GPA_ADMIN_KEY`, and attach a persistent disk at `/data` (or set `GPA_CATALOG_DB` to a persistent path). The server honors `PORT`. Put it behind HTTPS, then point desktop apps at `https://your-domain` with `GPA_CATALOG_URL` or `catalog_url.txt`.
-
 ## Build the Windows app
 
 Run `build_exe.bat` from this folder. It installs PyInstaller if needed and writes `dist\GPA_Calculator.exe` with the catalog, icon and runtime assets bundled into one windowed executable.
@@ -134,7 +98,7 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the suite on Wind
 | Path | Purpose |
 | --- | --- |
 | `gpa_calculator.py` | Calculation logic and Tkinter desktop app |
-| `catalog_server.py` | Optional catalog HTTP server, SQLite store and admin panel |
+| `catalog_server.py` | Catalog HTTP server, SQLite store and admin panel |
 | `test_gpa_calculator.py` | Application tests |
 | `test_catalog_server.py` | Catalog server, cache and sync tests |
 | `assets/` | App icon, bundled course catalog and runtime media assets |
@@ -142,7 +106,6 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the suite on Wind
 | `build_exe.bat` | Builds the standalone Windows executable |
 | `run_gpa_calculator.bat` | Windows launcher for the source app |
 | `run_catalog_server.bat` | Windows launcher for the catalog server |
-| `Dockerfile` | Deployable catalog server image (data volume at `/data`) |
 | `.github/workflows/tests.yml` | GitHub Actions test workflow |
 | `CHANGELOG.md` | Version history |
 | `LICENSE` | MIT license |
